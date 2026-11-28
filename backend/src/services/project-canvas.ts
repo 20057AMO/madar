@@ -4,8 +4,8 @@
  * WSD_DATA_DIR/projects/<slug>/canvas.json, next to notes.json.
  *
  * The document is intentionally dumb and portable:
- *   nodes: sticky notes ("note") and task cards ("card") at absolute
- *          world coordinates, plus edges: arrows between node ids.
+ *   nodes: sticky notes, task cards, shapes and frames at absolute world
+ *          coordinates, plus edges: arrows between node ids.
  * The frontend renders pan/zoom/drag on top of this "camera-free" document,
  * so the whole canvas ships as a plain JSON payload (no transforms saved).
  */
@@ -26,30 +26,49 @@ const WORKSPACES_ROOT = process.env.WSD_PROJECTS_DIR || '/workspaces';
  *  no client-supplied name reaches the filesystem through it. */
 const CANVAS_MIRROR_FILE = 'WSD_CANVAS.md';
 
-export type CanvasNodeType = 'note' | 'card';
+export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame';
+export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond';
 export type CanvasColor = 'yellow' | 'blue' | 'red' | 'green';
 export type CanvasTextAlign = 'left' | 'center' | 'right';
 
-export interface CanvasNode {
+interface CanvasNodeBase {
   id: string;
-  type: CanvasNodeType;
   text: string;
   x: number;
   y: number;
   w: number;
   h: number;
   color: CanvasColor;
-  done?: boolean;
   /** Optional swimlane/section id this node belongs to. */
   section?: string;
+  /** Optional frame id; only frames may own children. */
+  parent?: string;
+}
+
+export interface CanvasStandardNode extends CanvasNodeBase {
+  type: 'note' | 'card';
+  done?: boolean;
   fontSize?: number;
   textAlign?: CanvasTextAlign;
 }
+
+export interface CanvasShapeNode extends CanvasNodeBase {
+  type: 'shape';
+  shape: CanvasShapeKind;
+  align?: CanvasTextAlign;
+}
+
+export interface CanvasFrameNode extends CanvasNodeBase {
+  type: 'frame';
+}
+
+export type CanvasNode = CanvasStandardNode | CanvasShapeNode | CanvasFrameNode;
 
 export interface CanvasEdge {
   id: string;
   from: string;
   to: string;
+  label?: string;
 }
 
 export interface CanvasSection {
@@ -74,6 +93,9 @@ export const MAX_TEXT = 2000;
 export const MAX_SECTIONS = 12;
 /** Max ops per live-sync batch (≈ one drag, a marquee delete or a paste). */
 export const MAX_OPS = 40;
+export const MAX_FRAMES = 24;
+export const EDGE_LABEL_MAX = 80;
+export const FRAME_DEPTH_MAX = 4;
 
 // ── Live-sync differential ops ─────────────────────────────────
 // Small per-action operations applied atomically to the stored document and
@@ -90,18 +112,25 @@ export interface CanvasNodePatch {
   section?: string | null;
   fontSize?: number;
   textAlign?: CanvasTextAlign;
+  align?: CanvasTextAlign;
+  /** null clears the parent; a string reparents to that frame id. */
+  parent?: string | null;
 }
 
 export type CanvasOp =
   | { op: 'node-add'; node: CanvasNode }
   | { op: 'node-patch'; id: string; patch: CanvasNodePatch }
   | { op: 'node-del'; id: string }
+  | { op: 'node-z'; id: string; to: 'front' | 'back' }
   | { op: 'edge-add'; edge: CanvasEdge }
+  | { op: 'edge-patch'; id: string; label?: string | null }
   | { op: 'edge-del'; id: string }
   | { op: 'sec-add'; section: CanvasSection }
   | { op: 'sec-del'; id: string };
 
 const COLORS: CanvasColor[] = ['yellow', 'blue', 'red', 'green'];
+const SHAPES: CanvasShapeKind[] = ['rect', 'ellipse', 'diamond'];
+const ALIGNS: CanvasTextAlign[] = ['left', 'center', 'right'];
 
 function canvasFile(slug: unknown): string {
   return path.join(META_DIR, storeKey(slug), 'canvas.json');
@@ -133,12 +162,52 @@ function normalizeFontSize(value: unknown): number | undefined {
   return Math.round(Math.max(10, Math.min(36, value)));
 }
 
+function isNodeId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value);
+}
+
 function nodeId(raw: unknown, fallback: string): string {
-  return typeof raw === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(raw) ? raw : fallback;
+  return isNodeId(raw) ? raw : fallback;
 }
 
 function freshId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function stripControlChars(value: string): string {
+  return value.replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
+}
+
+function plainText(value: string): string {
+  return stripControlChars(value).replace(/\s+/g, ' ').trim();
+}
+
+function normalizeParent(raw: unknown, strict: boolean): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (isNodeId(raw)) return raw;
+  if (strict) throw new Error('parent must be a frame id or null');
+  return undefined;
+}
+
+function normalizeAlign(raw: unknown, strict: boolean): CanvasTextAlign | undefined {
+  if (raw === undefined) return undefined;
+  if (ALIGNS.includes(raw as CanvasTextAlign)) return raw as CanvasTextAlign;
+  if (strict) throw new Error('align must be left, center or right');
+  return undefined;
+}
+
+function normalizeEdgeLabel(raw: unknown, strict: boolean): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    if (strict) throw new Error('edge label must be a string or null');
+    return undefined;
+  }
+  const label = stripControlChars(raw).trim();
+  if (label.length > EDGE_LABEL_MAX) {
+    if (strict) throw new Error(`Edge label too long (max ${EDGE_LABEL_MAX})`);
+    return label.slice(0, EDGE_LABEL_MAX);
+  }
+  return label || undefined;
 }
 
 function normalizeSection(raw: unknown): CanvasSection | null {
@@ -151,39 +220,133 @@ function normalizeSection(raw: unknown): CanvasSection | null {
   };
 }
 
-function normalizeNode(raw: unknown): CanvasNode | null {
+function normalizeNode(raw: unknown, strict: boolean): CanvasNode | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
-  const type: CanvasNodeType = r.type === 'card' ? 'card' : 'note';
-  const section = typeof r.section === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(r.section) ? r.section : undefined;
+  const rawType = r.type;
+  const type: CanvasNodeType =
+    rawType === 'card' || rawType === 'note' || rawType === 'shape' || rawType === 'frame'
+      ? rawType
+      : 'note';
+  const section = isNodeId(r.section) ? r.section : undefined;
+  const parent = normalizeParent(r.parent, strict);
   const fontSize = normalizeFontSize(r.fontSize);
-  return {
+  const base: CanvasNodeBase = {
     id: nodeId(r.id, freshId('n')),
-    type,
     text: typeof r.text === 'string' ? r.text.slice(0, MAX_TEXT) : '',
     x: clampNum(r.x, -100_000, 100_000, 0),
     y: clampNum(r.y, -100_000, 100_000, 0),
     w: clampNum(r.w, 60, 900, 220),
     h: clampNum(r.h, 40, 900, type === 'card' ? 120 : 100),
     color: COLORS.includes(r.color as CanvasColor) ? (r.color as CanvasColor) : 'yellow',
+    ...(section ? { section } : {}),
+    ...(parent ? { parent } : {}),
+  };
+
+  if (type === 'frame') return { ...base, type: 'frame' };
+  if (type === 'shape') {
+    const shape = r.shape;
+    if (!SHAPES.includes(shape as CanvasShapeKind)) {
+      if (strict) throw new Error("shape nodes require shape: 'rect' | 'ellipse' | 'diamond'");
+      return { ...base, type: 'shape', shape: 'rect' };
+    }
+    const align = normalizeAlign(r.align, strict);
+    return { ...base, type: 'shape', shape: shape as CanvasShapeKind, ...(align ? { align } : {}) };
+  }
+  return {
+    ...base,
+    type,
     done: r.done === true,
-    section,
     ...(fontSize !== undefined ? { fontSize } : {}),
-    ...(r.textAlign === 'left' || r.textAlign === 'center' || r.textAlign === 'right' ? { textAlign: r.textAlign } : {}),
+    ...(ALIGNS.includes(r.textAlign as CanvasTextAlign) ? { textAlign: r.textAlign as CanvasTextAlign } : {}),
   };
 }
 
-function normalizeEdge(raw: unknown, ids: Set<string>): CanvasEdge | null {
+function normalizeEdge(raw: unknown, ids: Set<string>, strict: boolean): CanvasEdge | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const from = typeof r.from === 'string' ? r.from : '';
   const to = typeof r.to === 'string' ? r.to : '';
   if (!ids.has(from) || !ids.has(to) || from === to) return null;
-  return { id: nodeId(r.id, freshId('e')), from, to };
+  const label = normalizeEdgeLabel(r.label, strict);
+  return { id: nodeId(r.id, freshId('e')), from, to, ...(label ? { label } : {}) };
 }
 
 function emptyCanvas(): ProjectCanvas {
   return { version: 1, nodes: [], edges: [], updatedAt: null };
+}
+
+function centerInside(child: CanvasNode, frame: CanvasFrameNode): boolean {
+  const cx = child.x + child.w / 2;
+  const cy = child.y + child.h / 2;
+  return cx >= frame.x && cx <= frame.x + frame.w && cy >= frame.y && cy <= frame.y + frame.h;
+}
+
+function parentChainValid(start: CanvasNode, byId: Map<string, CanvasNode>): boolean {
+  let current = start;
+  let depth = 0;
+  const seen = new Set<string>([start.id]);
+  while (current.parent) {
+    if (depth >= FRAME_DEPTH_MAX) return false;
+    if (seen.has(current.parent)) return false;
+    const parent = byId.get(current.parent);
+    if (!parent || parent.type !== 'frame' || !centerInside(current, parent)) return false;
+    seen.add(parent.id);
+    current = parent;
+    depth += 1;
+  }
+  return true;
+}
+
+function nodeMap(nodes: CanvasNode[]): Map<string, CanvasNode> {
+  const map = new Map<string, CanvasNode>();
+  for (const node of nodes) if (!map.has(node.id)) map.set(node.id, node);
+  return map;
+}
+
+function assertParentGraph(nodes: CanvasNode[]): void {
+  const byId = nodeMap(nodes);
+  for (const node of nodes) {
+    if (node.parent && !parentChainValid(node, byId)) throw new Error('Invalid canvas parent graph');
+  }
+}
+
+function sanitizeParentGraph(nodes: CanvasNode[]): void {
+  let changed = true;
+  for (let pass = 0; pass <= nodes.length && changed; pass += 1) {
+    changed = false;
+    const byId = nodeMap(nodes);
+    for (const node of nodes) {
+      if (node.parent && !parentChainValid(node, byId)) {
+        delete node.parent;
+        changed = true;
+      }
+    }
+  }
+}
+
+function countFrames(nodes: CanvasNode[]): number {
+  return nodes.reduce((n, node) => (node.type === 'frame' ? n + 1 : n), 0);
+}
+
+function assertFrameCap(nodes: CanvasNode[]): void {
+  if (countFrames(nodes) > MAX_FRAMES) throw new Error(`Too many canvas frames (max ${MAX_FRAMES})`);
+}
+
+function reparentChildrenOfFrame(nodes: CanvasNode[], deleted: CanvasFrameNode): void {
+  const byId = nodeMap(nodes);
+  const grandparent = deleted.parent ? byId.get(deleted.parent) : undefined;
+  for (const node of nodes) {
+    if (node.id === deleted.id || node.parent !== deleted.id) continue;
+    if (grandparent && grandparent.type === 'frame') {
+      const candidate: CanvasNode = { ...node, parent: grandparent.id };
+      if (parentChainValid(candidate, byId)) {
+        node.parent = grandparent.id;
+        continue;
+      }
+    }
+    delete node.parent;
+  }
 }
 
 export function loadCanvas(slug: unknown): ProjectCanvas {
@@ -194,11 +357,18 @@ export function loadCanvas(slug: unknown): ProjectCanvas {
     const rawNodes = Array.isArray(raw?.nodes) ? (raw.nodes as unknown[]) : [];
     const rawEdges = Array.isArray(raw?.edges) ? (raw.edges as unknown[]) : [];
     const nodes: CanvasNode[] = [];
+    let frames = 0;
     for (const n of rawNodes) {
       if (nodes.length >= MAX_NODES) break;
-      const node = normalizeNode(n);
-      if (node) nodes.push(node);
+      const node = normalizeNode(n, false);
+      if (!node) continue;
+      if (node.type === 'frame') {
+        if (frames >= MAX_FRAMES) continue;
+        frames += 1;
+      }
+      nodes.push(node);
     }
+    sanitizeParentGraph(nodes);
     const ids = new Set(nodes.map((n) => n.id));
     const rawSections = Array.isArray(raw?.sections) ? (raw.sections as unknown[]) : [];
     const sections: CanvasSection[] = [];
@@ -214,7 +384,7 @@ export function loadCanvas(slug: unknown): ProjectCanvas {
     const seenEdges = new Set<string>();
     for (const e of rawEdges) {
       if (edges.length >= MAX_EDGES) break;
-      const edge = normalizeEdge(e, ids);
+      const edge = normalizeEdge(e, ids, false);
       if (!edge) continue;
       // Dedupe (same rule as save): legacy docs may hold a repeated pair.
       const key = `${edge.from}>${edge.to}`;
@@ -251,11 +421,16 @@ export function saveCanvas(slug: unknown, input: unknown): ProjectCanvas {
     if (rawNodes.length > MAX_NODES) throw new Error(`Too many canvas nodes (max ${MAX_NODES})`);
     if (rawEdges.length > MAX_EDGES) throw new Error(`Too many canvas edges (max ${MAX_EDGES})`);
     if (rawSections.length > MAX_SECTIONS) throw new Error(`Too many canvas sections (max ${MAX_SECTIONS})`);
+    if (rawNodes.filter((n) => !!n && typeof n === 'object' && (n as Record<string, unknown>).type === 'frame').length > MAX_FRAMES) {
+      throw new Error(`Too many canvas frames (max ${MAX_FRAMES})`);
+    }
     const nodes: CanvasNode[] = [];
     for (const raw of rawNodes) {
-      const n = normalizeNode(raw);
+      const n = normalizeNode(raw, true);
       if (n) nodes.push(n);
     }
+    assertFrameCap(nodes);
+    assertParentGraph(nodes);
     const ids = new Set(nodes.map((n) => n.id));
     const sections: CanvasSection[] = [];
     for (const raw of rawSections) {
@@ -267,7 +442,7 @@ export function saveCanvas(slug: unknown, input: unknown): ProjectCanvas {
     const edges: CanvasEdge[] = [];
     const seenEdges = new Set<string>();
     for (const raw of rawEdges) {
-      const e = normalizeEdge(raw, ids);
+      const e = normalizeEdge(raw, ids, true);
       if (!e) continue;
       // Dedupe: one arrow per direction — the same from→to pair twice is an
       // invisible double edge that renders identical hit-testing twice.
@@ -316,81 +491,123 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
 
     for (const raw of rawOps) {
       if (!raw || typeof raw !== 'object') throw new Error('Every op must be an object');
-      const kind = (raw as Record<string, unknown>).op;
-      switch (kind) {
+      const r = raw as Record<string, unknown>;
+      switch (r.op) {
         case 'node-add': {
-          if (doc.nodes.length >= MAX_NODES) throw new Error(`Too many canvas nodes (max ${MAX_NODES})`);
-          const n = normalizeNode((raw as Record<string, unknown>).node);
+          const n = normalizeNode(r.node, true);
           if (!n) throw new Error('node-add: invalid node');
           if (n.section && !sectionIds.has(n.section)) delete n.section;
-          if (doc.nodes.some((x) => x.id === n.id)) continue; // idempotent resend
+          if (doc.nodes.some((x) => x.id === n.id)) continue;
+          if (doc.nodes.length >= MAX_NODES) throw new Error(`Too many canvas nodes (max ${MAX_NODES})`);
+          if (n.type === 'frame' && countFrames(doc.nodes) >= MAX_FRAMES) {
+            throw new Error(`Too many canvas frames (max ${MAX_FRAMES})`);
+          }
           doc.nodes.push(n);
           break;
         }
         case 'node-patch': {
-          const r = raw as Record<string, unknown>;
           const id = nodeId(r.id, '');
           if (!id) throw new Error('node-patch: missing id');
           const target = doc.nodes.find((n) => n.id === id);
-          if (!target) continue; // node already gone — patch is a no-op
-          const p = (r.patch && typeof r.patch === 'object' ? r.patch : {}) as Record<string, unknown>;
+          if (!target) continue;
+          const p = r.patch && typeof r.patch === 'object' ? (r.patch as Record<string, unknown>) : {};
           if (p.text !== undefined) target.text = typeof p.text === 'string' ? p.text.slice(0, MAX_TEXT) : '';
           if (p.x !== undefined) target.x = clampNum(p.x, -100_000, 100_000, target.x);
           if (p.y !== undefined) target.y = clampNum(p.y, -100_000, 100_000, target.y);
           if (p.w !== undefined) target.w = clampNum(p.w, 60, 900, target.w);
           if (p.h !== undefined) target.h = clampNum(p.h, 40, 900, target.h);
           if (p.color !== undefined && COLORS.includes(p.color as CanvasColor)) target.color = p.color as CanvasColor;
-          if (p.done !== undefined) target.done = p.done === true;
+          if (p.done !== undefined && target.type !== 'shape' && target.type !== 'frame') target.done = p.done === true;
           const fontSize = normalizeFontSize(p.fontSize);
-          if (fontSize !== undefined) target.fontSize = fontSize;
-          if (p.textAlign === 'left' || p.textAlign === 'center' || p.textAlign === 'right') target.textAlign = p.textAlign;
+          if (fontSize !== undefined && target.type !== 'shape' && target.type !== 'frame') target.fontSize = fontSize;
+          if (ALIGNS.includes(p.textAlign as CanvasTextAlign) && target.type !== 'shape' && target.type !== 'frame') {
+            target.textAlign = p.textAlign as CanvasTextAlign;
+          }
+          if (p.align !== undefined && target.type === 'shape') target.align = normalizeAlign(p.align, true);
           if (p.section !== undefined) {
             if (p.section === null) {
               delete target.section;
-            } else if (typeof p.section === 'string' && sectionIds.has(p.section) && /^[a-zA-Z0-9_-]{1,48}$/.test(p.section)) {
+            } else if (isNodeId(p.section) && sectionIds.has(p.section)) {
               target.section = p.section;
             } else {
               delete target.section;
             }
           }
+          if (p.parent !== undefined) {
+            if (p.parent === null) {
+              delete target.parent;
+            } else if (isNodeId(p.parent)) {
+              target.parent = p.parent;
+            } else {
+              throw new Error('node-patch: invalid parent');
+            }
+          }
           break;
         }
         case 'node-del': {
-          const id = nodeId((raw as Record<string, unknown>).id, '');
+          const id = nodeId(r.id, '');
           if (!id) throw new Error('node-del: missing id');
+          const victim = doc.nodes.find((n) => n.id === id);
           const before = doc.nodes.length;
           doc.nodes = doc.nodes.filter((n) => n.id !== id);
           if (doc.nodes.length !== before) {
             // Cascade: edges died with their node (same contract as PUT).
+            if (victim?.type === 'frame') reparentChildrenOfFrame(doc.nodes, victim);
             doc.edges = doc.edges.filter((e) => e.from !== id && e.to !== id);
           }
           break;
         }
+        case 'node-z': {
+          const id = nodeId(r.id, '');
+          if (!id) throw new Error('node-z: missing id');
+          if (r.to !== 'front' && r.to !== 'back') throw new Error('node-z: to must be front or back');
+          const index = doc.nodes.findIndex((n) => n.id === id);
+          if (index < 0) continue;
+          const [moved] = doc.nodes.splice(index, 1);
+          if (r.to === 'front') doc.nodes.push(moved);
+          else doc.nodes.unshift(moved);
+          break;
+        }
         case 'edge-add': {
-          if (doc.edges.length >= MAX_EDGES) throw new Error(`Too many canvas edges (max ${MAX_EDGES})`);
-          const e = normalizeEdge((raw as Record<string, unknown>).edge, new Set(doc.nodes.map((n) => n.id)));
+          const e = normalizeEdge(r.edge, new Set(doc.nodes.map((n) => n.id)), true);
           if (!e) throw new Error('edge-add: invalid edge (missing endpoints?)');
-          if (doc.edges.some((x) => x.from === e.from && x.to === e.to)) continue; // dedupe
+          if (doc.edges.some((x) => x.from === e.from && x.to === e.to)) continue;
+          if (doc.edges.length >= MAX_EDGES) throw new Error(`Too many canvas edges (max ${MAX_EDGES})`);
           doc.edges.push(e);
           break;
         }
+        case 'edge-patch': {
+          const id = nodeId(r.id, '');
+          if (!id) throw new Error('edge-patch: missing id');
+          const target = doc.edges.find((e) => e.id === id);
+          if (!target) continue;
+          if (!Object.prototype.hasOwnProperty.call(r, 'label')) break;
+          if (r.label === null) {
+            delete target.label;
+          } else {
+            const label = normalizeEdgeLabel(r.label, true);
+            if (label) target.label = label;
+            else delete target.label;
+          }
+          break;
+        }
         case 'edge-del': {
-          const id = nodeId((raw as Record<string, unknown>).id, '');
+          const id = nodeId(r.id, '');
           if (!id) throw new Error('edge-del: missing id');
           doc.edges = doc.edges.filter((e) => e.id !== id);
           break;
         }
         case 'sec-add': {
-          if (sections.length >= MAX_SECTIONS) throw new Error(`Too many canvas sections (max ${MAX_SECTIONS})`);
-          const s = normalizeSection((raw as Record<string, unknown>).section);
+          const s = normalizeSection(r.section);
           if (!s) throw new Error('sec-add: invalid section');
-          if (sectionIds.has(s.id)) continue; // idempotent resend
+          if (sectionIds.has(s.id)) continue;
+          if (sections.length >= MAX_SECTIONS) throw new Error(`Too many canvas sections (max ${MAX_SECTIONS})`);
           sections.push(s);
           sectionIds.add(s.id);
           break;
         }
         case 'sec-del': {
-          const id = nodeId((raw as Record<string, unknown>).id, '');
+          const id = nodeId(r.id, '');
           if (!id) throw new Error('sec-del: missing id');
           if (sectionIds.delete(id)) {
             for (let i = sections.length - 1; i >= 0; i -= 1) {
@@ -403,9 +620,12 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
           break;
         }
         default:
-          throw new Error(`Unknown canvas op: ${String(kind)}`);
+          throw new Error(`Unknown canvas op: ${String(r.op)}`);
       }
     }
+
+    assertFrameCap(doc.nodes);
+    assertParentGraph(doc.nodes);
 
     const next: ProjectCanvas = {
       version: 1,
@@ -500,15 +720,27 @@ export function canvasNodeCount(slug: unknown): number {
 
 /**
  * Compact planning-canvas summary for the AI context block — flat text of
- * every sticky note + task card, done cards counted. Empty canvases return ''.
+ * every sticky note, task card, shape and frame, done cards counted. Empty
+ * canvases return ''.
  */
 export function formatCanvasForContext(slug: unknown, maxChars: number = 1500): string {
   const { nodes, sections } = loadCanvas(slug);
-  const withText = nodes.filter((n) => n.text.trim());
+  const byId = nodeMap(nodes);
+  const withText = nodes.filter((n) => plainText(n.text));
   if (!withText.length) return '';
   const secName = (id?: string) => sections?.find((s) => s.id === id)?.name;
+  const parentMarker = (id?: string) => {
+    const title = id ? plainText(byId.get(id)?.text ?? '') : '';
+    return title ? ` in ${title}` : '';
+  };
   const lines = withText.map((n) => {
     const sec = n.section && secName(n.section) ? ` [${secName(n.section)}]` : '';
+    if (n.type === 'shape') {
+      return `- [shape:${n.shape}]${sec} ${plainText(n.text)}${parentMarker(n.parent)}`;
+    }
+    if (n.type === 'frame') {
+      return `- [frame: ${plainText(n.text)}]${sec}${parentMarker(n.parent)}`;
+    }
     return `- [${n.type === 'card' ? (n.done ? 'done' : 'task') : 'note'}]${sec} ${n.text.trim()}`;
   });
   const doneCount = nodes.filter((n) => n.type === 'card' && n.done).length;

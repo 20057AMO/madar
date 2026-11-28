@@ -1,9 +1,22 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
 import jwt from 'jsonwebtoken';
 import WebSocket from 'ws';
 import { req, reqAuth, uniqueId, initTestAuth, signTestToken, JWT_SECRET, API_URL } from './helpers.ts';
-import type { CanvasNode, ProjectCanvas } from '../src/services/project-canvas.ts';
+import type { CanvasNode, CanvasShapeKind, ProjectCanvas } from '../src/services/project-canvas.ts';
+
+register(new URL('./ts-ext-resolve.mjs', import.meta.url).href);
+
+const {
+  formatCanvasForContext,
+  EDGE_LABEL_MAX,
+  MAX_EDGES,
+  MAX_FRAMES,
+  MAX_NODES,
+  MAX_SECTIONS,
+  MAX_TEXT,
+} = await import('../src/services/project-canvas.ts');
 
 /**
  * Project canvas (visual planning): fresh empty doc, PUT/GET roundtrip with
@@ -27,7 +40,42 @@ const node = (id: string, text: string, over: Partial<CanvasNode> = {}): CanvasN
   ...over,
 });
 
-const edge = (id: string, from: string, to: string) => ({ id, from, to });
+const edge = (id: string, from: string, to: string, label?: string) => ({
+  id,
+  from,
+  to,
+  ...(label !== undefined ? { label } : {}),
+});
+
+const shapeNode = (
+  id: string,
+  text: string,
+  kind: 'rect' | 'ellipse' | 'diamond' = 'rect',
+  over: Record<string, unknown> = {}
+): any => ({
+  id,
+  type: 'shape',
+  shape: kind,
+  text,
+  x: 40,
+  y: 80,
+  w: 220,
+  h: 100,
+  color: 'blue',
+  ...over,
+});
+
+const frameNode = (id: string, text: string, over: Record<string, unknown> = {}): any => ({
+  id,
+  type: 'frame',
+  text,
+  x: 0,
+  y: 0,
+  w: 600,
+  h: 400,
+  color: 'blue',
+  ...over,
+});
 
 const canvasDoc = (nodes: CanvasNode[], edges = []): ProjectCanvas => ({
   version: 1,
@@ -239,6 +287,20 @@ test('canvas access control: member viewer read-only, editor writes, non-member 
   const afterEditorPut = await api('GET', `/projects/${slug}/canvas`);
   assert.strictEqual(afterEditorPut.json.nodes.length, 1);
   assert.strictEqual(afterEditorPut.json.nodes[0].text, 'by editor');
+
+  const opsBody = { ops: [{ op: 'node-patch', id: 'note-1', patch: { text: 'by-attacker' } }] };
+  const anonOps = await req('POST', `/projects/${slug}/canvas/ops`, opsBody);
+  assert.strictEqual(anonOps.status, 401, 'anonymous cannot push ops');
+  const viewerOps = await req('POST', `/projects/${slug}/canvas/ops`, opsBody, {
+    Authorization: `Bearer ${tokenFor(viewer, 'viewer')}`,
+  });
+  assert.strictEqual(viewerOps.status, 403, 'member viewer cannot push ops');
+  const outsiderOps = await req('POST', `/projects/${slug}/canvas/ops`, opsBody, {
+    Authorization: `Bearer ${tokenFor(outsiderUser, 'viewer')}`,
+  });
+  assert.strictEqual(outsiderOps.status, 403, 'outsider cannot push ops');
+  const afterOps = await api('GET', `/projects/${slug}/canvas`);
+  assert.strictEqual(afterOps.json.nodes[0].text, 'by editor', 'refused ops never persisted');
 
   // Cleanup temp users.
   const delUser = async (u: { id: string }) => {
@@ -617,4 +679,289 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
     try { await reqAuth('DELETE', `/users/${peer.id}`); } catch { /* cleanup best-effort */ }
   }
 });
+
+  test('shape/frame board: roundtrip shapes, nesting, parent patches and edge labels', async () => {
+    const slug = await createTestProject('cv-shapes');
+    const doc = {
+      version: 1,
+      nodes: [
+        frameNode('f-outer', 'Outer', { x: 0, y: 0, w: 900, h: 700 }),
+        frameNode('f-inner', 'Inner', { x: 100, y: 100, w: 400, h: 300, parent: 'f-outer' }),
+        shapeNode('s-circle', 'Review', 'ellipse', { x: 150, y: 150, w: 100, h: 80, parent: 'f-inner', color: 'red' }),
+        node('n-root', 'Root note', { parent: 'f-inner', done: false }),
+      ],
+      edges: [edge('e-label', 'n-root', 's-circle', 'flows to deploy')],
+      sections: [],
+      updatedAt: null,
+    };
+    const saved = await api('PUT', `/projects/${slug}/canvas`, doc);
+    assert.strictEqual(saved.status, 200, `put: ${JSON.stringify(saved.json)}`);
+    assert.deepStrictEqual(saved.json.nodes, doc.nodes);
+    assert.deepStrictEqual(saved.json.edges, doc.edges);
+
+    const patched = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [
+        { op: 'node-patch', id: 'n-root', patch: { parent: null, x: 200, y: 200 } },
+        { op: 'edge-patch', id: 'e-label', label: ' relabeled  ' },
+      ],
+    });
+    assert.strictEqual(patched.status, 200, `ops: ${JSON.stringify(patched.json)}`);
+    const after = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(after.nodes.find((n: CanvasNode) => n.id === 'n-root')?.parent, undefined);
+    assert.strictEqual(after.nodes.find((n: CanvasNode) => n.id === 'n-root')?.x, 200);
+    assert.strictEqual(after.edges[0]?.label, 'relabeled');
+
+    const cleared = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [
+        { op: 'node-patch', id: 's-circle', patch: { parent: null } },
+        { op: 'edge-patch', id: 'e-label', label: null },
+      ],
+    });
+    assert.strictEqual(cleared.status, 200, `ops clear: ${JSON.stringify(cleared.json)}`);
+    const finalDoc = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(finalDoc.nodes.find((n: CanvasNode) => n.id === 's-circle')?.parent, undefined);
+    assert.strictEqual(finalDoc.edges[0]?.label, undefined);
+  });
+
+  test('shape/frame writes reject invalid shape, parent, cycle, depth, containment and frame cap', async () => {
+    const slug = await createTestProject('cv-shape-bad');
+
+    const badShape = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [shapeNode('s1', 'x', 'triangle' as unknown as CanvasShapeKind, { x: 0, y: 0, w: 60, h: 60 })],
+      edges: [],
+    });
+    assert.strictEqual(badShape.status, 400);
+    assert.match(String(badShape.json.error), /shape nodes require shape/);
+
+    const missingParent = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [node('n1', 'x', { parent: 'missing' })],
+      edges: [],
+    });
+    assert.strictEqual(missingParent.status, 400);
+    assert.strictEqual(missingParent.json.error, 'Invalid canvas parent graph');
+
+    const noteParent = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [node('n1', 'anchor'), node('n2', 'child', { x: 5, y: 5, parent: 'n1' })],
+      edges: [],
+    });
+    assert.strictEqual(noteParent.status, 400);
+    assert.strictEqual(noteParent.json.error, 'Invalid canvas parent graph');
+
+    const cyclicBase = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [
+        frameNode('f1', 'F1', { x: 0, y: 0, w: 900, h: 900 }),
+        frameNode('f2', 'F2', { x: 10, y: 10, w: 400, h: 400, parent: 'f1' }),
+        frameNode('f3', 'F3', { x: 0, y: 0, w: 500, h: 500, parent: 'f2' }),
+      ],
+      edges: [],
+    });
+    assert.strictEqual(cyclicBase.status, 200, `cyclic base: ${JSON.stringify(cyclicBase.json)}`);
+    const cyclicPatch = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [{ op: 'node-patch', id: 'f1', patch: { parent: 'f3' } }],
+    });
+    assert.strictEqual(cyclicPatch.status, 400);
+    assert.strictEqual(cyclicPatch.json.error, 'Invalid canvas parent graph');
+
+    const tooDeep = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [
+        frameNode('d1', 'D1', { x: 0, y: 0, w: 1000, h: 1000 }),
+        frameNode('d2', 'D2', { x: 10, y: 10, w: 900, h: 900, parent: 'd1' }),
+        frameNode('d3', 'D3', { x: 20, y: 20, w: 800, h: 800, parent: 'd2' }),
+        frameNode('d4', 'D4', { x: 30, y: 30, w: 700, h: 700, parent: 'd3' }),
+        frameNode('d5', 'D5', { x: 40, y: 40, w: 600, h: 600, parent: 'd4' }),
+        node('n-deep', 'deep', { x: 50, y: 50, parent: 'd5' }),
+      ],
+      edges: [],
+    });
+    assert.strictEqual(tooDeep.status, 400);
+    assert.strictEqual(tooDeep.json.error, 'Invalid canvas parent graph');
+
+    const outside = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [
+        frameNode('f-out', 'Out', { x: 0, y: 0, w: 100, h: 100 }),
+        node('n-out', 'outside', { x: 500, y: 500, parent: 'f-out' }),
+      ],
+      edges: [],
+    });
+    assert.strictEqual(outside.status, 400);
+    assert.strictEqual(outside.json.error, 'Invalid canvas parent graph');
+
+    const frames = Array.from({ length: MAX_FRAMES }, (_, i) =>
+      frameNode(`cf-${i}`, `F${i}`, { x: i * 5, y: i * 5, w: 30, h: 30 })
+    );
+    const atCap = await api('PUT', `/projects/${slug}/canvas`, { nodes: frames, edges: [] });
+    assert.strictEqual(atCap.status, 200, `at cap: ${JSON.stringify(atCap.json)}`);
+    const overCap = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [...frames, frameNode('cf-extra', 'Extra', { x: 500, y: 500, w: 20, h: 20 })],
+      edges: [],
+    });
+    assert.strictEqual(overCap.status, 400);
+    assert.strictEqual(overCap.json.error, `Too many canvas frames (max ${MAX_FRAMES})`);
+  });
+
+  test('frame moves are atomic and deleting a frame reparents children without moving them', async () => {
+    const slug = await createTestProject('cv-frame-move');
+    const doc = {
+      version: 1,
+      nodes: [
+        frameNode('g1', 'Grand', { x: 0, y: 0, w: 900, h: 900 }),
+        frameNode('f1', 'Frame', { x: 100, y: 100, w: 400, h: 300, parent: 'g1' }),
+        shapeNode('s1', 'Shape', 'rect', { x: 150, y: 150, w: 100, h: 80, parent: 'f1' }),
+        node('n1', 'Inside', { x: 120, y: 120, parent: 'f1' }),
+        node('n2', 'Outside', { x: 700, y: 700 }),
+      ],
+      edges: [],
+    };
+    const saved = await api('PUT', `/projects/${slug}/canvas`, doc);
+    assert.strictEqual(saved.status, 200, `save: ${JSON.stringify(saved.json)}`);
+
+    const moved = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [
+        { op: 'node-patch', id: 'f1', patch: { x: 500, y: 500 } },
+        { op: 'node-patch', id: 's1', patch: { x: 550, y: 550 } },
+        { op: 'node-patch', id: 'n1', patch: { x: 520, y: 520 } },
+      ],
+    });
+    assert.strictEqual(moved.status, 200, `move: ${JSON.stringify(moved.json)}`);
+    const afterMove = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(afterMove.nodes.find((n: CanvasNode) => n.id === 'f1')?.x, 500);
+    assert.strictEqual(afterMove.nodes.find((n: CanvasNode) => n.id === 's1')?.x, 550);
+    assert.strictEqual(afterMove.nodes.find((n: CanvasNode) => n.id === 'n1')?.y, 520);
+
+    const failed = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [
+        { op: 'node-patch', id: 'f1', patch: { x: 100, y: 100 } },
+        { op: 'node-patch', id: 's1', patch: { x: 550, y: 550 } },
+      ],
+    });
+    assert.strictEqual(failed.status, 400);
+    const unchanged = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(unchanged.nodes.find((n: CanvasNode) => n.id === 'f1')?.x, 500);
+    assert.strictEqual(unchanged.nodes.find((n: CanvasNode) => n.id === 's1')?.x, 550);
+
+    const deleted = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [{ op: 'node-del', id: 'f1' }],
+    });
+    assert.strictEqual(deleted.status, 200, `delete: ${JSON.stringify(deleted.json)}`);
+    const reparented = (await api('GET', `/projects/${slug}/canvas`)).json;
+    const shape = reparented.nodes.find((n: CanvasNode) => n.id === 's1');
+    const inside = reparented.nodes.find((n: CanvasNode) => n.id === 'n1');
+    assert.strictEqual(shape?.parent, 'g1');
+    assert.strictEqual(inside?.parent, 'g1');
+    assert.strictEqual(shape?.x, 550);
+    assert.strictEqual(inside?.y, 520);
+  });
+
+  test('edge labels validate and trim; node-z reorders front and back', async () => {
+    const slug = await createTestProject('cv-edge-label');
+    const saved = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [node('z1', 'one'), node('z2', 'two'), node('z3', 'three')],
+      edges: [edge('ze1', 'z1', 'z2')],
+    });
+    assert.strictEqual(saved.status, 200, `save: ${JSON.stringify(saved.json)}`);
+
+    const tooLong = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [{ op: 'edge-patch', id: 'ze1', label: 'x'.repeat(EDGE_LABEL_MAX + 1) }],
+    });
+    assert.strictEqual(tooLong.status, 400);
+    assert.strictEqual(tooLong.json.error, `Edge label too long (max ${EDGE_LABEL_MAX})`);
+
+    const badType = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [{ op: 'edge-patch', id: 'ze1', label: 7 }],
+    });
+    assert.strictEqual(badType.status, 400);
+    assert.strictEqual(badType.json.error, 'edge label must be a string or null');
+
+    const patched = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [
+        { op: 'edge-patch', id: 'ze1', label: 'one\n two ' },
+        { op: 'node-z', id: 'z1', to: 'front' },
+        { op: 'node-z', id: 'z2', to: 'back' },
+      ],
+    });
+    assert.strictEqual(patched.status, 200, `patch: ${JSON.stringify(patched.json)}`);
+    const after = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(after.edges[0]?.label, 'one two');
+    assert.deepStrictEqual(after.nodes.map((n: CanvasNode) => n.id), ['z2', 'z3', 'z1']);
+
+    const badZ = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [{ op: 'node-z', id: 'z1', to: 'middle' }],
+    });
+    assert.strictEqual(badZ.status, 400);
+    assert.strictEqual(badZ.json.error, 'node-z: to must be front or back');
+    const unknownZ = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [{ op: 'node-z', id: 'missing', to: 'front' }],
+    });
+    assert.strictEqual(unknownZ.status, 200, 'unknown id is an idempotent no-op');
+  });
+
+  test('shapes, frames and parent markers render in the mirror and AI context', async () => {
+    const slug = await createTestProject('cv-shape-context');
+    const saved = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [
+        frameNode('mf', 'Sprint 4', { x: 0, y: 0, w: 800, h: 600 }),
+        shapeNode('ms', 'Blocked on API', 'diamond', { x: 100, y: 100, w: 100, h: 80, parent: 'mf' }),
+        node('mn', 'Legacy note'),
+        node('mc', 'Legacy card', { type: 'card', done: true }),
+      ],
+      edges: [],
+    });
+    assert.strictEqual(saved.status, 200, `save: ${JSON.stringify(saved.json)}`);
+
+    const mirror = await api('GET', `/projects/${slug}/file?path=WSD_CANVAS.md`);
+    assert.strictEqual(mirror.status, 200, `mirror: ${JSON.stringify(mirror.json)}`);
+    assert.match(mirror.json.content, /^- \[frame: Sprint 4\]$/m);
+    assert.match(mirror.json.content, /^- \[shape:diamond\] Blocked on API in Sprint 4$/m);
+    assert.match(mirror.json.content, /^- \[note\] Legacy note$/m);
+    assert.match(mirror.json.content, /^- \[done\] Legacy card$/m);
+
+    const ctx = await api('GET', `/chat/context?project=${slug}`);
+    assert.strictEqual(ctx.status, 200, `context: ${JSON.stringify(ctx.json)}`);
+    assert.match(ctx.json.text, /- \[frame: Sprint 4\]/);
+    assert.match(ctx.json.text, /- \[shape:diamond\] Blocked on API in Sprint 4/);
+    assert.match(ctx.json.text, /- \[note\] Legacy note/);
+    assert.match(ctx.json.text, /- \[done\] Legacy card/);
+
+    const cappedSlug = await createTestProject('cv-shape-cap');
+    const longText = 'X'.repeat(MAX_TEXT);
+    const cappedSave = await api('PUT', `/projects/${cappedSlug}/canvas`, {
+      nodes: [shapeNode('ms-long', longText, 'rect', { x: 0, y: 0, w: 60, h: 40 })],
+      edges: [],
+    });
+    assert.strictEqual(cappedSave.status, 200, `long save: ${JSON.stringify(cappedSave.json)}`);
+    const formatted = formatCanvasForContext(cappedSlug);
+    assert.ok(formatted.startsWith('[Planning canvas]'));
+    assert.ok(formatted.length <= 1501, `context cap: ${formatted.length}`);
+  });
+
+  test('duplicate adds at collection caps stay idempotent for nodes, edges and sections', async () => {
+    const slug = await createTestProject('cv-cap-dupes');
+    const nodes = Array.from({ length: MAX_NODES }, (_, i) => node(`cap-n-${i}`, `n${i}`, { x: i, y: i }));
+    const edges = Array.from({ length: MAX_EDGES }, (_, i) => {
+      const from = Math.floor(i / 2);
+      const to = (from + 1 + (i % 2)) % MAX_NODES;
+      return edge(`cap-e-${i}`, `cap-n-${from}`, `cap-n-${to}`);
+    });
+    const sections = Array.from({ length: MAX_SECTIONS }, (_, i) => ({
+      id: `cap-s-${i}`,
+      name: `Section ${i}`,
+      color: 'blue',
+    }));
+    const saved = await api('PUT', `/projects/${slug}/canvas`, { nodes, edges, sections });
+    assert.strictEqual(saved.status, 200, `save at caps: ${JSON.stringify(saved.json)}`);
+    assert.strictEqual(saved.json.edges.length, MAX_EDGES, 'generated edge pairs are unique');
+
+    const dupes = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [
+        { op: 'node-add', node: nodes[0] },
+        { op: 'edge-add', edge: edges[0] },
+        { op: 'sec-add', section: sections[0] },
+      ],
+    });
+    assert.strictEqual(dupes.status, 200, `duplicate adds: ${JSON.stringify(dupes.json)}`);
+    const after = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(after.nodes.length, MAX_NODES);
+    assert.strictEqual(after.edges.length, MAX_EDGES);
+    assert.strictEqual(after.sections.length, MAX_SECTIONS);
+  });
 });
