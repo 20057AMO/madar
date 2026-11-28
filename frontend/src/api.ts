@@ -899,27 +899,51 @@ export const deleteReviewComment = (slug: string, threadId: string, commentId: s
   );
 
 // ── Project canvas (visual planning) ────────────────────────────────────
-export type CanvasNodeType = 'note' | 'card';
+export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame';
+export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond';
 export type CanvasColor = 'yellow' | 'blue' | 'red' | 'green';
 export type CanvasTextAlign = 'left' | 'center' | 'right';
-export interface CanvasNode {
+
+export interface CanvasNodeBase {
   id: string;
-  type: CanvasNodeType;
   text: string;
   x: number;
   y: number;
   w: number;
   h: number;
   color: CanvasColor;
-  done?: boolean;
   section?: string;
+  parent?: string;
+}
+export interface CanvasStandardNode extends CanvasNodeBase {
+  type: 'note' | 'card';
+  done?: boolean;
   fontSize?: number;
   textAlign?: CanvasTextAlign;
+}
+export interface CanvasShapeNode extends CanvasNodeBase {
+  type: 'shape';
+  shape: CanvasShapeKind;
+  align?: CanvasTextAlign;
+}
+export interface CanvasFrameNode extends CanvasNodeBase {
+  type: 'frame';
+}
+export type CanvasBackendNode = CanvasStandardNode | CanvasShapeNode | CanvasFrameNode;
+
+export interface CanvasNode extends CanvasNodeBase {
+  type: CanvasNodeType;
+  done?: boolean;
+  fontSize?: number;
+  textAlign?: CanvasTextAlign;
+  shape?: CanvasShapeKind;
+  align?: CanvasTextAlign;
 }
 export interface CanvasEdge {
   id: string;
   from: string;
   to: string;
+  label?: string;
 }
 export interface CanvasSection {
   id: string;
@@ -933,6 +957,70 @@ export interface ProjectCanvas {
   sections?: CanvasSection[];
   updatedAt: string | null;
 }
+
+export const CANVAS_MAX_NODES = 200;
+export const CANVAS_MAX_EDGES = 400;
+export const CANVAS_MAX_TEXT = 2000;
+export const CANVAS_MAX_SECTIONS = 12;
+export const CANVAS_MAX_OPS = 40;
+export const CANVAS_MAX_FRAMES = 24;
+export const CANVAS_EDGE_LABEL_MAX = 80;
+export const CANVAS_FRAME_DEPTH_MAX = 4;
+
+export interface CanvasNodePatch {
+  text?: string;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  color?: CanvasColor;
+  done?: boolean;
+  section?: string | null;
+  fontSize?: number;
+  textAlign?: CanvasTextAlign;
+  align?: CanvasTextAlign;
+  parent?: string | null;
+}
+
+interface CanvasOpFields {
+  id?: string;
+  node?: CanvasNode;
+  edge?: CanvasEdge;
+  section?: CanvasSection;
+  patch?: CanvasNodePatch;
+  to?: 'front' | 'back';
+  label?: string | null;
+}
+export type CanvasOp =
+  | (CanvasOpFields & { op: 'node-add'; node: CanvasNode })
+  | (CanvasOpFields & { op: 'node-patch'; id: string; patch: CanvasNodePatch })
+  | (CanvasOpFields & { op: 'node-del'; id: string })
+  | (CanvasOpFields & { op: 'node-z'; id: string; to: 'front' | 'back' })
+  | (CanvasOpFields & { op: 'edge-add'; edge: CanvasEdge })
+  | (CanvasOpFields & { op: 'edge-patch'; id: string; label?: string | null })
+  | (CanvasOpFields & { op: 'edge-del'; id: string })
+  | (CanvasOpFields & { op: 'sec-add'; section: CanvasSection })
+  | (CanvasOpFields & { op: 'sec-del'; id: string });
+export type CanvasOpType = CanvasOp['op'];
+
+export interface CanvasOpsResponse {
+  ok: true;
+  updatedAt: string | null;
+}
+export interface CanvasOpsFrame {
+  type: 'canvas-ops';
+  ops: CanvasOp[];
+  by?: string;
+  at: string;
+}
+export interface CanvasUpdatedFrame {
+  type: 'canvas-updated';
+  updatedAt: string | null;
+  by?: string;
+  nodes?: number;
+  edges?: number;
+}
+
 export const getProjectCanvas = (slug: string) =>
   api<ProjectCanvas>(`/api/projects/${encodeURIComponent(slug)}/canvas`);
 export const saveProjectCanvas = (slug: string, doc: ProjectCanvas) =>
@@ -941,19 +1029,8 @@ export const saveProjectCanvas = (slug: string, doc: ProjectCanvas) =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(doc),
   });
-/** One differential live-sync operation (mirrors backend/src/services/project-canvas.ts). */
-export type CanvasOpType = 'node-add' | 'node-patch' | 'node-del' | 'edge-add' | 'edge-del' | 'sec-add' | 'sec-del';
-export interface CanvasOp {
-  op: CanvasOpType;
-  id?: string;
-  node?: CanvasNode;
-  edge?: CanvasEdge;
-  section?: CanvasSection;
-  patch?: Partial<Omit<CanvasNode, 'id' | 'type' | 'section'>> & { section?: string | null };
-}
-/** Push a small batch of live-sync ops (applied atomically + broadcast). */
 export const sendProjectCanvasOps = (slug: string, ops: CanvasOp[]) =>
-  api<{ ok: boolean; updatedAt: string | null }>(`/api/projects/${encodeURIComponent(slug)}/canvas/ops`, {
+  api<CanvasOpsResponse>(`/api/projects/${encodeURIComponent(slug)}/canvas/ops`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ops }),
