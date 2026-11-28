@@ -24,7 +24,7 @@
     "wouter": "^3.3.1"
   },
   "devDependencies": {
-    "@playwright/test": "^1.62.1",
+    "@playwright/test": "^1.65.1",
     "@preact/preset-vite": "^2.9.0",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^22.9.0",
