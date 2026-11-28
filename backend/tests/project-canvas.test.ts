@@ -9,6 +9,7 @@ import type { CanvasNode, CanvasShapeKind, ProjectCanvas } from '../src/services
 register(new URL('./ts-ext-resolve.mjs', import.meta.url).href);
 
 const {
+  applyCanvasOps,
   formatCanvasForContext,
   EDGE_LABEL_MAX,
   MAX_EDGES,
@@ -523,13 +524,14 @@ test('canvas ops: differential batch applies, broadcasts, is idempotent and caps
       } catch { /* ignore */ }
     });
 
-    // 1) add + patch + edge in one batch
+    // 1) add + patch + edge in one batch. The edge label has padding and a
+    // control char so the broadcast proves normalization, not verbatim echo.
     const batch1 = await api('POST', `/projects/${slug}/canvas/ops`, {
       ops: [
         { op: 'node-add', node: node('op-a', 'Alpha') },
         { op: 'node-add', node: node('op-b', 'Beta') },
         { op: 'node-patch', id: 'op-a', patch: { x: 123, y: 45, fontSize: 20, textAlign: 'center' } },
-        { op: 'edge-add', edge: { id: 'op-e1', from: 'op-a', to: 'op-b' } },
+        { op: 'edge-add', edge: { id: 'op-e1', from: 'op-a', to: 'op-b', label: '  arrow\u0007  ' } },
       ],
     });
     assert.strictEqual(batch1.status, 200, `ops batch 1 failed: ${batch1.status} ${JSON.stringify(batch1.json)}`);
@@ -541,6 +543,7 @@ test('canvas ops: differential batch applies, broadcasts, is idempotent and caps
     assert.strictEqual(a.fontSize, 20, 'font size patch applied');
     assert.strictEqual(a.textAlign, 'center', 'text alignment patch applied');
     assert.strictEqual(doc.edges.length, 1, 'edge added');
+    assert.strictEqual(doc.edges[0].label, 'arrow', 'edge label normalized on the stored board');
 
     // 2) idempotent resend: same node-add + unknown-id patch + unknown kind
     const batch2 = await api('POST', `/projects/${slug}/canvas/ops`, {
@@ -573,17 +576,142 @@ test('canvas ops: differential batch applies, broadcasts, is idempotent and caps
     });
     assert.strictEqual(tooMany.status, 400, 'over-cap batch rejected');
 
-    // 5) viewer (read-only) cannot push ops
-    // (access control uses the same requireProjectAccess('editor') middleware
-    // as PUT — covered by the canvas access test; here we just verify the
-    // broadcast carried the exact applied ops with the sender id.)
+    // 5) the room receives what the server APPLIED, never the raw client ops.
+    // Access control uses the same requireProjectAccess('editor') middleware
+    // as PUT (covered by the canvas access test); here the subject is the
+    // broadcast contract, including normalized payloads and skipped no-ops.
     await new Promise((r) => setTimeout(r, 600));
     assert.ok(collected.length >= 3, `expected >=3 canvas-ops broadcasts, got ${collected.length}`);
     const first = collected[0];
     assert.strictEqual(first.type, 'canvas-ops');
-    assert.ok(Array.isArray(first.ops) && first.ops.length === 4, 'broadcast carries the exact applied batch');
-    assert.ok(first.ops.some((o: any) => o.op === 'node-add' && o.node?.id === 'op-a'), 'op payload preserved verbatim');
+    assert.deepStrictEqual(
+      first.ops,
+      [
+        { op: 'node-add', node: { ...node('op-a', 'Alpha'), done: false } },
+        { op: 'node-add', node: { ...node('op-b', 'Beta'), done: false } },
+        { op: 'node-patch', id: 'op-a', patch: { x: 123, y: 45, fontSize: 20, textAlign: 'center' } },
+        { op: 'edge-add', edge: { id: 'op-e1', from: 'op-a', to: 'op-b', label: 'arrow' } },
+      ],
+      'broadcast carries normalized applied ops, not the raw input batch'
+    );
+    assert.deepStrictEqual(collected[1].ops, [], 'idempotent resend broadcasts no applied ops');
+    assert.deepStrictEqual(collected[2].ops, [{ op: 'node-del', id: 'op-b' }], 'delete broadcasts the applied op only');
     assert.ok(typeof first.by === 'string' && first.by.length > 0, 'broadcast carries the sender id');
+  } finally {
+    try { ws.close(); } catch { /* already gone */ }
+  }
+});
+
+test('canvas ops: applyCanvasOps returns normalized applied ops without mutating caller input', () => {
+  const slug = `canvas-pure-${uniqueId('ops')}`;
+  const rawOps = [
+    { op: 'node-add', node: node('pure-a', 'Pure') },
+    { op: 'node-patch', id: 'pure-a', patch: { done: 1, color: 'pink', section: 'ghost', parent: null } },
+  ];
+  const before = structuredClone(rawOps);
+
+  const result = applyCanvasOps(slug, rawOps);
+
+  assert.deepStrictEqual(rawOps, before, 'the caller op array is never mutated');
+  assert.deepStrictEqual(result.ops, [
+    { op: 'node-add', node: { ...node('pure-a', 'Pure'), done: false } },
+    { op: 'node-patch', id: 'pure-a', patch: { done: false, section: null, parent: null } },
+  ], 'invalid color is dropped; done/section/parent are normalized in the applied op');
+  assert.deepStrictEqual(result.canvas.nodes, [{ ...node('pure-a', 'Pure'), done: false }]);
+});
+
+test('canvas ops: frame deletion broadcasts generated reparenting ops', async () => {
+  const slug = await createTestProject('canvas-reparent');
+  const token = signTestToken();
+  const wsBase = API_URL.replace(/\/api$/, '').replace(/^http/, 'ws');
+  const ws = new WebSocket(`${wsBase}/ws/projects/${encodeURIComponent(slug)}/canvas?token=${encodeURIComponent(token)}`);
+  const collected: any[] = [];
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('ws open timeout')), 8000);
+      ws.once('open', () => { clearTimeout(t); resolve(); });
+      ws.once('error', (e) => { clearTimeout(t); reject(e); });
+    });
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (msg?.type === 'canvas-ops') collected.push(msg);
+      } catch { /* ignore */ }
+    });
+
+    const saved = await api('PUT', `/projects/${slug}/canvas`, canvasDoc([
+      frameNode('frame-1', 'Frame'),
+      node('child-1', 'Child', { parent: 'frame-1' }),
+    ]));
+    assert.strictEqual(saved.status, 200, `seed frame failed: ${JSON.stringify(saved.json)}`);
+
+    const deleted = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [{ op: 'node-del', id: 'frame-1' }],
+    });
+    assert.strictEqual(deleted.status, 200, `frame deletion failed: ${JSON.stringify(deleted.json)}`);
+
+    await new Promise((r) => setTimeout(r, 600));
+    assert.ok(collected.length >= 1, 'frame deletion was broadcast');
+    assert.deepStrictEqual(collected[0].ops, [
+      { op: 'node-del', id: 'frame-1' },
+      { op: 'node-patch', id: 'child-1', patch: { parent: null } },
+    ], 'the generated reparenting op follows the delete in the broadcast');
+
+    const doc = (await api('GET', `/projects/${slug}/canvas`)).json;
+    const child = doc.nodes.find((n: CanvasNode) => n.id === 'child-1');
+    assert.strictEqual(child.parent, undefined, 'stored child is detached from the deleted frame');
+    assert.strictEqual(child.x, 40, 'reparenting does not move the child');
+    assert.strictEqual(child.y, 80, 'reparenting does not move the child vertically');
+  } finally {
+    try { ws.close(); } catch { /* already gone */ }
+  }
+});
+
+test('canvas ops: node-z and edge-patch broadcasts carry normalized applied ops', async () => {
+  const slug = await createTestProject('canvas-z-label');
+  const token = signTestToken();
+  const wsBase = API_URL.replace(/\/api$/, '').replace(/^http/, 'ws');
+  const ws = new WebSocket(`${wsBase}/ws/projects/${encodeURIComponent(slug)}/canvas?token=${encodeURIComponent(token)}`);
+  const collected: any[] = [];
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('ws open timeout')), 8000);
+      ws.once('open', () => { clearTimeout(t); resolve(); });
+      ws.once('error', (e) => { clearTimeout(t); reject(e); });
+    });
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (msg?.type === 'canvas-ops') collected.push(msg);
+      } catch { /* ignore */ }
+    });
+
+    const saved = await api('PUT', `/projects/${slug}/canvas`, canvasDoc(
+      [node('z-a', 'A'), node('z-b', 'B')],
+      [edge('e-1', 'z-a', 'z-b')]
+    ));
+    assert.strictEqual(saved.status, 200, `seed board failed: ${JSON.stringify(saved.json)}`);
+
+    const changed = await api('POST', `/projects/${slug}/canvas/ops`, {
+      ops: [
+        { op: 'node-z', id: 'z-a', to: 'front' },
+        { op: 'edge-patch', id: 'e-1', label: '  next\u0007  ' },
+      ],
+    });
+    assert.strictEqual(changed.status, 200, `z/label batch failed: ${JSON.stringify(changed.json)}`);
+
+    await new Promise((r) => setTimeout(r, 600));
+    assert.ok(collected.length >= 1, 'z/label batch was broadcast');
+    assert.deepStrictEqual(collected[0].ops, [
+      { op: 'node-z', id: 'z-a', to: 'front' },
+      { op: 'edge-patch', id: 'e-1', label: 'next' },
+    ], 'broadcast carries normalized z and label ops');
+
+    const doc = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(doc.edges[0].label, 'next', 'stored edge label is normalized');
+    assert.strictEqual(doc.nodes[doc.nodes.length - 1].id, 'z-a', 'node moved to front');
   } finally {
     try { ws.close(); } catch { /* already gone */ }
   }

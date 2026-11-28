@@ -128,6 +128,11 @@ export type CanvasOp =
   | { op: 'sec-add'; section: CanvasSection }
   | { op: 'sec-del'; id: string };
 
+export interface ApplyCanvasOpsResult {
+  canvas: ProjectCanvas;
+  ops: CanvasOp[];
+}
+
 const COLORS: CanvasColor[] = ['yellow', 'blue', 'red', 'green'];
 const SHAPES: CanvasShapeKind[] = ['rect', 'ellipse', 'diamond'];
 const ALIGNS: CanvasTextAlign[] = ['left', 'center', 'right'];
@@ -333,20 +338,22 @@ function assertFrameCap(nodes: CanvasNode[]): void {
   if (countFrames(nodes) > MAX_FRAMES) throw new Error(`Too many canvas frames (max ${MAX_FRAMES})`);
 }
 
-function reparentChildrenOfFrame(nodes: CanvasNode[], deleted: CanvasFrameNode): void {
+function reparentChildrenOfFrame(nodes: CanvasNode[], deleted: CanvasFrameNode): CanvasOp[] {
   const byId = nodeMap(nodes);
   const grandparent = deleted.parent ? byId.get(deleted.parent) : undefined;
+  const ops: CanvasOp[] = [];
   for (const node of nodes) {
     if (node.id === deleted.id || node.parent !== deleted.id) continue;
+    let parent: string | undefined;
     if (grandparent && grandparent.type === 'frame') {
       const candidate: CanvasNode = { ...node, parent: grandparent.id };
-      if (parentChainValid(candidate, byId)) {
-        node.parent = grandparent.id;
-        continue;
-      }
+      if (parentChainValid(candidate, byId)) parent = grandparent.id;
     }
-    delete node.parent;
+    if (parent) node.parent = parent;
+    else delete node.parent;
+    ops.push({ op: 'node-patch', id: node.id, patch: { parent: parent ?? null } });
   }
+  return ops;
 }
 
 export function loadCanvas(slug: unknown): ProjectCanvas {
@@ -468,16 +475,18 @@ export function saveCanvas(slug: unknown, input: unknown): ProjectCanvas {
 
 /**
  * Apply a batch of live-sync ops to the stored board atomically (same file
- * lock as saveCanvas) and return the resulting document. Normalization is
- * the single source of truth: every op is coerced through normalizeNode /
- * normalizeEdge / normalizeSection, so an op stream can never store a shape
- * that a full save couldn't. Rules:
- *   - node-add on an existing id (or edge-add edge-del on a dead id) is a
- *     no-op — resends stay idempotent.
+ * lock as saveCanvas) and return both the resulting document and the exact
+ * ops that were applied. Normalization is the single source of truth: every
+ * op is coerced through normalizeNode / normalizeEdge / normalizeSection, so
+ * an op stream can never store a shape a full save couldn't. The returned
+ * ops are what subscribers must replay — never the client's raw input. Rules:
+ *   - no-ops (duplicate adds, unknown-id patches/deletes/z/patches) are
+ *     omitted from the returned list — resends stay idempotent.
+ *   - generated reparenting ops follow the node-del that caused them.
  *   - empty batches throw (the route turns that into a 400).
  *   - unknown op kinds throw (fail loud, never guess).
  */
-export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
+export function applyCanvasOps(slug: unknown, rawOps: unknown): ApplyCanvasOpsResult {
   const clean = storeKey(slug);
   if (!Array.isArray(rawOps) || rawOps.length === 0) {
     throw new Error('Body must be { ops: [...] } with at least one op');
@@ -488,6 +497,7 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
     const doc = loadCanvas(clean);
     const sections: CanvasSection[] = [...(doc.sections ?? [])];
     const sectionIds = new Set(sections.map((s) => s.id));
+    const appliedOps: CanvasOp[] = [];
 
     for (const raw of rawOps) {
       if (!raw || typeof raw !== 'object') throw new Error('Every op must be an object');
@@ -503,6 +513,7 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
             throw new Error(`Too many canvas frames (max ${MAX_FRAMES})`);
           }
           doc.nodes.push(n);
+          appliedOps.push({ op: 'node-add', node: { ...n } });
           break;
         }
         case 'node-patch': {
@@ -511,36 +522,66 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
           const target = doc.nodes.find((n) => n.id === id);
           if (!target) continue;
           const p = r.patch && typeof r.patch === 'object' ? (r.patch as Record<string, unknown>) : {};
-          if (p.text !== undefined) target.text = typeof p.text === 'string' ? p.text.slice(0, MAX_TEXT) : '';
-          if (p.x !== undefined) target.x = clampNum(p.x, -100_000, 100_000, target.x);
-          if (p.y !== undefined) target.y = clampNum(p.y, -100_000, 100_000, target.y);
-          if (p.w !== undefined) target.w = clampNum(p.w, 60, 900, target.w);
-          if (p.h !== undefined) target.h = clampNum(p.h, 40, 900, target.h);
-          if (p.color !== undefined && COLORS.includes(p.color as CanvasColor)) target.color = p.color as CanvasColor;
-          if (p.done !== undefined && target.type !== 'shape' && target.type !== 'frame') target.done = p.done === true;
+          const applied: CanvasNodePatch = {};
+          if (p.text !== undefined) {
+            target.text = typeof p.text === 'string' ? p.text.slice(0, MAX_TEXT) : '';
+            applied.text = target.text;
+          }
+          if (p.x !== undefined) {
+            target.x = clampNum(p.x, -100_000, 100_000, target.x);
+            applied.x = target.x;
+          }
+          if (p.y !== undefined) {
+            target.y = clampNum(p.y, -100_000, 100_000, target.y);
+            applied.y = target.y;
+          }
+          if (p.w !== undefined) {
+            target.w = clampNum(p.w, 60, 900, target.w);
+            applied.w = target.w;
+          }
+          if (p.h !== undefined) {
+            target.h = clampNum(p.h, 40, 900, target.h);
+            applied.h = target.h;
+          }
+          if (p.color !== undefined && COLORS.includes(p.color as CanvasColor)) {
+            target.color = p.color as CanvasColor;
+            applied.color = target.color;
+          }
+          if (p.done !== undefined && target.type !== 'shape' && target.type !== 'frame') {
+            target.done = p.done === true;
+            applied.done = target.done;
+          }
           const fontSize = normalizeFontSize(p.fontSize);
-          if (fontSize !== undefined && target.type !== 'shape' && target.type !== 'frame') target.fontSize = fontSize;
+          if (fontSize !== undefined && target.type !== 'shape' && target.type !== 'frame') {
+            target.fontSize = fontSize;
+            applied.fontSize = fontSize;
+          }
           if (ALIGNS.includes(p.textAlign as CanvasTextAlign) && target.type !== 'shape' && target.type !== 'frame') {
             target.textAlign = p.textAlign as CanvasTextAlign;
+            applied.textAlign = target.textAlign;
           }
-          if (p.align !== undefined && target.type === 'shape') target.align = normalizeAlign(p.align, true);
+          if (p.align !== undefined && target.type === 'shape') {
+            target.align = normalizeAlign(p.align, true);
+            applied.align = target.align;
+          }
           if (p.section !== undefined) {
-            if (p.section === null) {
-              delete target.section;
-            } else if (isNodeId(p.section) && sectionIds.has(p.section)) {
-              target.section = p.section;
-            } else {
-              delete target.section;
-            }
+            if (isNodeId(p.section) && sectionIds.has(p.section)) target.section = p.section;
+            else delete target.section;
+            applied.section = target.section ?? null;
           }
           if (p.parent !== undefined) {
             if (p.parent === null) {
               delete target.parent;
+              applied.parent = null;
             } else if (isNodeId(p.parent)) {
               target.parent = p.parent;
+              applied.parent = p.parent;
             } else {
               throw new Error('node-patch: invalid parent');
             }
+          }
+          if (Object.keys(applied).length > 0) {
+            appliedOps.push({ op: 'node-patch', id, patch: applied });
           }
           break;
         }
@@ -551,8 +592,11 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
           const before = doc.nodes.length;
           doc.nodes = doc.nodes.filter((n) => n.id !== id);
           if (doc.nodes.length !== before) {
+            appliedOps.push({ op: 'node-del', id });
             // Cascade: edges died with their node (same contract as PUT).
-            if (victim?.type === 'frame') reparentChildrenOfFrame(doc.nodes, victim);
+            if (victim?.type === 'frame') {
+              appliedOps.push(...reparentChildrenOfFrame(doc.nodes, victim));
+            }
             doc.edges = doc.edges.filter((e) => e.from !== id && e.to !== id);
           }
           break;
@@ -566,6 +610,7 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
           const [moved] = doc.nodes.splice(index, 1);
           if (r.to === 'front') doc.nodes.push(moved);
           else doc.nodes.unshift(moved);
+          appliedOps.push({ op: 'node-z', id, to: r.to });
           break;
         }
         case 'edge-add': {
@@ -574,6 +619,7 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
           if (doc.edges.some((x) => x.from === e.from && x.to === e.to)) continue;
           if (doc.edges.length >= MAX_EDGES) throw new Error(`Too many canvas edges (max ${MAX_EDGES})`);
           doc.edges.push(e);
+          appliedOps.push({ op: 'edge-add', edge: { ...e } });
           break;
         }
         case 'edge-patch': {
@@ -582,19 +628,18 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
           const target = doc.edges.find((e) => e.id === id);
           if (!target) continue;
           if (!Object.prototype.hasOwnProperty.call(r, 'label')) break;
-          if (r.label === null) {
-            delete target.label;
-          } else {
-            const label = normalizeEdgeLabel(r.label, true);
-            if (label) target.label = label;
-            else delete target.label;
-          }
+          const label = normalizeEdgeLabel(r.label, true);
+          if (label) target.label = label;
+          else delete target.label;
+          appliedOps.push({ op: 'edge-patch', id, label: label ?? null });
           break;
         }
         case 'edge-del': {
           const id = nodeId(r.id, '');
           if (!id) throw new Error('edge-del: missing id');
+          const before = doc.edges.length;
           doc.edges = doc.edges.filter((e) => e.id !== id);
+          if (doc.edges.length !== before) appliedOps.push({ op: 'edge-del', id });
           break;
         }
         case 'sec-add': {
@@ -604,12 +649,14 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
           if (sections.length >= MAX_SECTIONS) throw new Error(`Too many canvas sections (max ${MAX_SECTIONS})`);
           sections.push(s);
           sectionIds.add(s.id);
+          appliedOps.push({ op: 'sec-add', section: { ...s } });
           break;
         }
         case 'sec-del': {
           const id = nodeId(r.id, '');
           if (!id) throw new Error('sec-del: missing id');
           if (sectionIds.delete(id)) {
+            appliedOps.push({ op: 'sec-del', id });
             for (let i = sections.length - 1; i >= 0; i -= 1) {
               if (sections[i].id === id) sections.splice(i, 1);
             }
@@ -638,7 +685,7 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ProjectCanvas {
     fs.writeFileSync(canvasFile(clean), JSON.stringify(next, null, 2), 'utf8');
     refreshCanvasMirror(clean);
     invalidateProjectContext(clean);
-    return next;
+    return { canvas: next, ops: appliedOps };
   });
 }
 

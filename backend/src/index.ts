@@ -1979,7 +1979,7 @@ app.put('/api/projects/:slug/canvas', requireProjectAccess('editor'), (req: any,
 // moves without overwriting (a full PUT would still exist for agents/imports).
 app.post('/api/projects/:slug/canvas/ops', requireProjectAccess('editor'), userWriteLimiter, (req: any, res) => {
   try {
-    const doc = canvas.applyCanvasOps(req.params.slug, req.body?.ops);
+    const { canvas: doc, ops } = canvas.applyCanvasOps(req.params.slug, req.body?.ops);
     recordAudit('canvas-save', true, req.ip);
     recordActivity(req.params.slug, 'canvas_saved', {
       userId: req.user?.id,
@@ -1990,7 +1990,7 @@ app.post('/api/projects/:slug/canvas/ops', requireProjectAccess('editor'), userW
     });
     invalidateProjectsCache();
     res.json({ ok: true, updatedAt: doc.updatedAt });
-    notifyCanvasOps(req.params.slug, req.body.ops, req.user?.id);
+    notifyCanvasOps(req.params.slug, ops, req.user?.id);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
