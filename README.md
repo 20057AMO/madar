@@ -114,7 +114,7 @@ Review project health and resource usage, capture scheduled snapshots, and resto
 
 ## البدء السريع
 
-يتولى Docker بناء وتشغيل Madar؛ لا تحتاج إلى تثبيت Node.js على جهاز التشغيل.
+يُبنى Madar ويعمل بالكامل داخل Docker؛ لا يحتاج جهازك Node.js أو أدوات تطوير.
 
 **المتطلبات:** Docker Engine أو Docker Desktop مع Docker Compose v2، ومساحة قرص متاحة للصورة والمشاريع. على Windows استخدم Docker Desktop مع WSL 2.
 

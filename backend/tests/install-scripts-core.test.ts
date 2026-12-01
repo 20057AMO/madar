@@ -264,11 +264,6 @@ function hasComposeUp(lines: string[]): boolean {
   return lines.some((line) => COMPOSE_UP.test(line));
 }
 
-function mentionsTlsBoth(text: string): boolean {
-  return text.split(/\r?\n/).some((line) =>
-    /\bTLS\b/i.test(line) && /\b3000\b/.test(line) && /\b4097\b/.test(line) && /معًا|both/i.test(line));
-}
-
 describe('Madar install/uninstall scripts (offline)', () => {
   test('bash -n parses both shipped scripts', (t) => {
     if (!bashAvailable()) {
@@ -1102,26 +1097,12 @@ describe('Madar install/uninstall scripts (offline)', () => {
     });
   });
 
-  test('README documents the hardened install contract', () => {
+  test('README directs users to the hardened install guide', () => {
     const readme = fs.readFileSync(README, 'utf8');
     assert.match(readme, /لا يحتاج جهازك Node\.js/);
     assert.match(readme, /داخل Docker/);
     assert.match(readme, /bash scripts\/install\.sh/);
-    assert.match(readme, /bash scripts\/uninstall\.sh/);
-    assert.match(readme, /--remove-data/);
-    assert.match(readme, /\b3000\b/);
-    assert.match(readme, /\b4097\b/);
-    assert.ok(mentionsTlsBoth(readme), 'README must require TLS in front of 3000 and 4097 together');
-    assert.match(readme, /### التثبيت اليدوي — Manual/);
-    assert.match(readme, /docker compose up -d --build/);
-    assert.match(readme, /سحب `--ff-only` ثم إعادة بناء وفحص صحة وتحديث وحدة systemd/);
-    assert.match(readme, /systemd هو العملية رقم 1 فعليًا/);
-    assert.match(readme, /WSL2/);
-    assert.match(readme, /--no-systemd/);
-    assert.match(readme, /تثبيت Madar واحد فقط على كل مضيف/);
-    assert.match(readme, /WorkingDirectory/);
-    assert.match(readme, /NoNewPrivileges=true/);
-    assert.match(readme, /لا يسحب كودًا جديدًا/);
+    assert.match(readme, /\[دليل التثبيت\]\(docs\/INSTALL\.md\)/);
   });
 
   test('docs/INSTALL.md documents the same hardened contract', () => {
