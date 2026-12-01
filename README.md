@@ -38,15 +38,47 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/images/madar-canvas.png" alt="Madar visual planning canvas with connected notes and task cards" />
+      <img src="docs/images/madar-dashboard.png" alt="Madar dashboard with quick actions and a project workspace" />
     </td>
     <td width="50%">
-      <img src="docs/images/madar-ai-agents.png" alt="Madar AI agent workspace for assigning development tasks" />
+      <img src="docs/images/madar-projects.png" alt="Madar projects page with searchable project cards" />
     </td>
   </tr>
   <tr>
+    <td align="center"><strong>لوحة التحكم</strong><br />Your projects and development shortcuts at a glance.</td>
+    <td align="center"><strong>مساحات المشاريع</strong><br />Find and open the workspace you need.</td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/madar-vscode.png" alt="Madar integrated VS Code editor with a sample project open" />
+    </td>
+    <td width="50%">
+      <img src="docs/images/madar-opencode.png" alt="OpenCode in a dark theme inside the Madar workspace" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><strong>VS Code في المتصفح</strong><br />Edit project files without leaving Madar.</td>
+    <td align="center"><strong>OpenCode متكامل</strong><br />Start an AI coding session in your project.</td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/madar-team-chat.png" alt="Madar Team Chat channel with a sample project discussion" />
+    </td>
+    <td width="50%">
+      <img src="docs/images/madar-canvas.png" alt="Madar visual planning canvas with connected notes and task cards" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><strong>محادثات الفريق</strong><br />Keep project decisions and conversations together.</td>
     <td align="center"><strong>لوحة تخطيط تفاعلية</strong><br />Turn ideas into connected plans.</td>
-    <td align="center"><strong>مساعدون متخصصون</strong><br />Delegate focused tasks to AI agents.</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/madar-ai-agents.png" alt="Madar AI agent workspace for assigning development tasks" width="72%" />
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><strong>مساعدون متخصصون</strong><br />Delegate focused tasks to AI agents.</td>
   </tr>
 </table>
 
