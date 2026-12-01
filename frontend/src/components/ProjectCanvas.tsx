@@ -44,6 +44,7 @@ import {
   getProjectNotes,
   saveProjectNotes,
   avatarUrl,
+  CANVAS_EDGE_LABEL_MAX,
 } from '../api';
 import type { CanvasNode, CanvasColor, ProjectCanvas, CanvasNodeType, CanvasEdge, CanvasSection, NoteItem, CanvasOp } from '../api';
 import { useI18n } from '../i18n';
@@ -123,10 +124,8 @@ function wrapExportTextPx(text: string, maxPx: number, font: string): string[] {
 }
 
 /**
- * Diff two board documents into a minimal op batch (node-patch per changed
- * field, node-add/del, edge-add/del, sec-add/del). Order matters: additions
- * first (so ops that reference new nodes land after they exist), then
- * patches, then removals. Sections are never patched — only add/remove.
+ * Diff two board documents into a minimal op batch. Additions come first so
+ * later operations can safely refer to the new nodes and edges.
  */
 function diffDocs(prev: ProjectCanvas, next: ProjectCanvas): CanvasOp[] {
   const ops: CanvasOp[] = [];
@@ -152,11 +151,58 @@ function diffDocs(prev: ProjectCanvas, next: ProjectCanvas): CanvasOp[] {
     if (before.section !== n.section) patch.section = n.section ?? null;
     if (before.fontSize !== n.fontSize) patch.fontSize = n.fontSize;
     if (before.textAlign !== n.textAlign) patch.textAlign = n.textAlign;
+    if (before.align !== n.align) patch.align = n.align;
+    if (before.parent !== n.parent) patch.parent = n.parent ?? null;
     if (Object.keys(patch).length) ops.push({ op: 'node-patch', id: n.id, patch });
   }
+
+  const survivingIds = new Set(next.nodes.map((n) => n.id));
+  const previousOrder = prev.nodes.filter((n) => survivingIds.has(n.id)).map((n) => n.id);
+  const nextIds = new Set(prev.nodes.map((n) => n.id));
+  const workingOrder = [
+    ...previousOrder,
+    ...next.nodes.filter((n) => !nextIds.has(n.id)).map((n) => n.id),
+  ];
+  const desiredOrder = next.nodes.map((n) => n.id);
+  const sameOrder = (left: string[], right: string[]) =>
+    left.length === right.length && left.every((id, index) => id === right[index]);
+
+  if (!sameOrder(workingOrder, desiredOrder)) {
+    let moveToBack: string[] | null = null;
+    let moveToFront: string[] | null = null;
+    for (let count = 1; count <= desiredOrder.length; count++) {
+      const front = desiredOrder.slice(0, count);
+      const frontSet = new Set(front);
+      if (sameOrder(workingOrder.filter((id) => !frontSet.has(id)), desiredOrder.slice(count))) {
+        moveToBack = front;
+        break;
+      }
+    }
+    for (let count = 1; count <= desiredOrder.length; count++) {
+      const back = desiredOrder.slice(-count);
+      const backSet = new Set(back);
+      if (sameOrder(workingOrder.filter((id) => !backSet.has(id)), desiredOrder.slice(0, -count))) {
+        moveToFront = back;
+        break;
+      }
+    }
+    if (moveToBack && (!moveToFront || moveToBack.length <= moveToFront.length)) {
+      for (const id of moveToBack.slice().reverse()) ops.push({ op: 'node-z', id, to: 'back' });
+    } else if (moveToFront) {
+      for (const id of moveToFront) ops.push({ op: 'node-z', id, to: 'front' });
+    }
+  }
+
   for (const e of next.edges) {
     const before = prev.edges.find((x) => x.from === e.from && x.to === e.to);
-    if (!before) ops.push({ op: 'edge-add', edge: { id: e.id, from: e.from, to: e.to } });
+    if (!before) {
+      ops.push({
+        op: 'edge-add',
+        edge: { id: e.id, from: e.from, to: e.to, ...(e.label ? { label: e.label } : {}) },
+      });
+    } else if (before.label !== e.label) {
+      ops.push({ op: 'edge-patch', id: before.id, label: e.label ?? null });
+    }
   }
   for (const e of prev.edges) {
     if (!next.edges.some((x) => x.from === e.from && x.to === e.to)) ops.push({ op: 'edge-del', id: e.id });
@@ -191,11 +237,17 @@ function applyRemoteOps(doc: ProjectCanvas, ops: CanvasOp[]): ProjectCanvas {
         if (!rawOp.id || !rawOp.patch) break;
         nodes = nodes.map((n) => {
           if (n.id !== rawOp.id) return n;
-          const merged: any = { ...n, ...rawOp.patch };
-          // `section: null` means "cleared" — the field must disappear, not
-          // survive as a null that the renderer/diff would trip on.
-          if (merged.section == null) delete merged.section;
-          return merged as CanvasNode;
+          const { section, parent, ...patch } = rawOp.patch;
+          const merged: CanvasNode = { ...n, ...patch };
+          if (section !== undefined) {
+            if (section === null) delete merged.section;
+            else merged.section = section;
+          }
+          if (parent !== undefined) {
+            if (parent === null) delete merged.parent;
+            else merged.parent = parent;
+          }
+          return merged;
         });
         break;
       }
@@ -205,9 +257,28 @@ function applyRemoteOps(doc: ProjectCanvas, ops: CanvasOp[]): ProjectCanvas {
         edges = edges.filter((e) => e.from !== rawOp.id && e.to !== rawOp.id);
         break;
       }
+      case 'node-z': {
+        const index = nodes.findIndex((n) => n.id === rawOp.id);
+        if (index < 0) break;
+        const [node] = nodes.splice(index, 1);
+        if (rawOp.to === 'front') nodes.push(node);
+        else nodes.unshift(node);
+        break;
+      }
       case 'edge-add': {
         const e = rawOp.edge;
         if (e && !edges.some((x) => x.id === e.id) && !edges.some((x) => x.from === e.from && x.to === e.to)) edges.push(e);
+        break;
+      }
+      case 'edge-patch': {
+        if (rawOp.label === undefined) break;
+        edges = edges.map((edge) => {
+          if (edge.id !== rawOp.id) return edge;
+          const updated = { ...edge };
+          if (rawOp.label === null) delete updated.label;
+          else updated.label = rawOp.label;
+          return updated;
+        });
         break;
       }
       case 'edge-del': {
@@ -317,6 +388,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
 
   const [selNodes, setSelNodes] = useState<string[]>([]);
   const [selEdge, setSelEdge] = useState<string | null>(null);
+  const [edgeLabelDraft, setEdgeLabelDraft] = useState('');
   // Primary (first) selected node — most UI reads only the head of the set.
   const selNode = selNodes[0] ?? null;
   const [editing, setEditing] = useState<string | null>(null);
@@ -333,6 +405,10 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const minimapPointerRef = useRef<number | null>(null);
   const [confirmDelSection, setConfirmDelSection] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setEdgeLabelDraft(doc?.edges.find((edge) => edge.id === selEdge)?.label ?? '');
+  }, [doc?.edges, selEdge]);
   /** Cascade counter so rapid adds never stack new nodes on the viewport center. */
   const addSeqRef = useRef(0);
 
@@ -509,7 +585,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   // Identify ourselves so self-echoed op batches can be dropped.
   try { authUserIdRef.current = jwtUserId(localStorage.getItem('wsd.token')); } catch { /* noop */ }
 
-  const ingestRemoteOps = (ops: any[], by?: string) => {
+  const ingestRemoteOps = (ops: CanvasOp[], by?: string) => {
     if (by && authUserIdRef.current && by === authUserIdRef.current) return; // own echo
     const cur = docRef.current;
     if (!cur) return;
@@ -1055,6 +1131,25 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const removeEdge = (id: string) => {
     mutate((d) => ({ ...d, edges: d.edges.filter((e) => e.id !== id) }));
     setSelEdge(null);
+  };
+
+  const commitEdgeLabel = () => {
+    if (!selEdge) return;
+    const edge = docRef.current?.edges.find((item) => item.id === selEdge);
+    if (!edge) return;
+    const label = edgeLabelDraft.trim().slice(0, CANVAS_EDGE_LABEL_MAX);
+    if ((edge.label ?? '') === label) return;
+    mutate((d) => ({
+      ...d,
+      edges: d.edges.map((item) => {
+        if (item.id !== selEdge) return item;
+        const updated = { ...item };
+        if (label) updated.label = label;
+        else delete updated.label;
+        return updated;
+      }),
+    }));
+    setNotice(t('canvas.statusEdgeLabelSaved'));
   };
 
   const bringToFront = () => {
@@ -2066,6 +2161,16 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
           const d = edgePath(edge);
           if (!d) return null;
           const selectedLine = selEdge === edge.id;
+          const a = nodesById.get(edge.from)!;
+          const b = nodesById.get(edge.to)!;
+          const x1 = a.x + a.w / 2;
+          const y1 = a.y + a.h / 2;
+          const x2 = b.x + b.w / 2;
+          const y2 = b.y + b.h / 2;
+          const dx = Math.abs(x2 - x1);
+          const dy = Math.abs(y2 - y1);
+          const cx = dx >= dy ? (x1 + x2) / 2 : x1;
+          const cy = dx >= dy ? y1 : (y1 + y2) / 2;
           return (
             <g key={edge.id}>
               <path
@@ -2091,6 +2196,17 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                 marker-end={`url(#arrow-${slug})`}
                 style="pointer-events: none"
               />
+              {edge.label && (
+                <text
+                  class="cn-edge-label"
+                  x={(x1 + 2 * cx + x2) / 4}
+                  y={(y1 + 2 * cy + y2) / 4}
+                  text-anchor="middle"
+                  dominant-baseline="central"
+                >
+                  {edge.label}
+                </text>
+              )}
             </g>
           );
         })}
@@ -2534,6 +2650,25 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       {selEdge && !readOnly && (
         <div class="cn-selbar cn-selbar-edge">
           <span class="cn-sel-label">{t('canvas.selectedArrow')}</span>
+          <input
+            class="cn-edge-label-input"
+            aria-label={t('canvas.edgeLabelAria')}
+            placeholder={t('canvas.edgeLabelPlaceholder')}
+            maxLength={CANVAS_EDGE_LABEL_MAX}
+            value={edgeLabelDraft}
+            onInput={(e: any) => setEdgeLabelDraft(e.currentTarget.value)}
+            onBlur={commitEdgeLabel}
+            onKeyDown={(e: any) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitEdgeLabel();
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                setEdgeLabelDraft(doc?.edges.find((edge) => edge.id === selEdge)?.label ?? '');
+                e.currentTarget.blur();
+              }
+            }}
+          />
           <span class="cn-sel-sep" />
           <button class="cn-tb-btn" title={t('canvas.deleteArrow')} aria-label={t('canvas.deleteArrowAria')} onClick={removeSelected}>
             <Trash2 width={14} height={14} />

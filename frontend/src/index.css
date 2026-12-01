@@ -4024,6 +4024,17 @@ iframe[data-kbd-focus] {
   border-radius: var(--radius-sm);
 }
 .cn-selbar-edge { gap: 6px; }
+.cn-edge-label-input {
+  min-width: 0;
+  width: min(220px, 32vw);
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid var(--border-2);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: 0.72rem;
+}
 .cn-sel-label { font-size: 0.72rem; color: var(--text-3); margin-right: 2px; }
 .cn-selbar .dim { font-size: 0.72rem; }
 .cn-sel-sep { width: 1px; height: 16px; background: var(--border-2); margin: 0 3px; }
@@ -4245,6 +4256,15 @@ iframe[data-kbd-focus] {
   fill: none;
   pointer-events: stroke;
   cursor: pointer;
+}
+.cn-edge-label {
+  fill: var(--text);
+  stroke: var(--bg);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-size: 12px;
+  pointer-events: none;
 }
 
 .cn-node {

@@ -14,6 +14,218 @@
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { wsUrl } from './api';
+import type {
+  CanvasColor,
+  CanvasEdge,
+  CanvasNode,
+  CanvasNodePatch,
+  CanvasOp,
+  CanvasSection,
+  CanvasShapeKind,
+  CanvasTextAlign,
+  CanvasUpdatedFrame,
+} from './api';
+
+type JsonRecord = Record<string, unknown>;
+
+const isRecord = (value: unknown): value is JsonRecord =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+const isNonNegativeInteger = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+const isCanvasColor = (value: unknown): value is CanvasColor =>
+  value === 'yellow' || value === 'blue' || value === 'red' || value === 'green';
+
+const isCanvasTextAlign = (value: unknown): value is CanvasTextAlign =>
+  value === 'left' || value === 'center' || value === 'right';
+
+const isCanvasShapeKind = (value: unknown): value is CanvasShapeKind =>
+  value === 'rect' || value === 'ellipse' || value === 'diamond';
+
+const parseCanvasNode = (value: unknown): CanvasNode | null => {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== 'string' || typeof value.text !== 'string') return null;
+  if (!isFiniteNumber(value.x) || !isFiniteNumber(value.y)) return null;
+  if (!isFiniteNumber(value.w) || !isFiniteNumber(value.h)) return null;
+  if (!isCanvasColor(value.color)) return null;
+  if (value.type !== 'note' && value.type !== 'card' && value.type !== 'shape' && value.type !== 'frame') return null;
+  if (value.section !== undefined && typeof value.section !== 'string') return null;
+  if (value.parent !== undefined && typeof value.parent !== 'string') return null;
+  if (value.done !== undefined && typeof value.done !== 'boolean') return null;
+  if (value.fontSize !== undefined && !isFiniteNumber(value.fontSize)) return null;
+  if (value.textAlign !== undefined && !isCanvasTextAlign(value.textAlign)) return null;
+  if (value.shape !== undefined && !isCanvasShapeKind(value.shape)) return null;
+  if (value.align !== undefined && !isCanvasTextAlign(value.align)) return null;
+  if (value.type === 'shape' && !isCanvasShapeKind(value.shape)) return null;
+  const node: CanvasNode = {
+    id: value.id,
+    text: value.text,
+    x: value.x,
+    y: value.y,
+    w: value.w,
+    h: value.h,
+    color: value.color,
+    type: value.type,
+  };
+  if (typeof value.section === 'string') node.section = value.section;
+  if (typeof value.parent === 'string') node.parent = value.parent;
+  if (typeof value.done === 'boolean') node.done = value.done;
+  if (isFiniteNumber(value.fontSize)) node.fontSize = value.fontSize;
+  if (isCanvasTextAlign(value.textAlign)) node.textAlign = value.textAlign;
+  if (isCanvasShapeKind(value.shape)) node.shape = value.shape;
+  if (isCanvasTextAlign(value.align)) node.align = value.align;
+  return node;
+};
+
+const parseCanvasNodePatch = (value: unknown): CanvasNodePatch | null => {
+  if (!isRecord(value)) return null;
+  const patch: CanvasNodePatch = {};
+  if (value.text !== undefined) {
+    if (typeof value.text !== 'string') return null;
+    patch.text = value.text;
+  }
+  for (const key of ['x', 'y', 'w', 'h', 'fontSize'] as const) {
+    if (value[key] !== undefined) {
+      if (!isFiniteNumber(value[key])) return null;
+      patch[key] = value[key];
+    }
+  }
+  if (value.color !== undefined) {
+    if (!isCanvasColor(value.color)) return null;
+    patch.color = value.color;
+  }
+  if (value.done !== undefined) {
+    if (typeof value.done !== 'boolean') return null;
+    patch.done = value.done;
+  }
+  if (value.section !== undefined) {
+    if (value.section !== null && typeof value.section !== 'string') return null;
+    patch.section = value.section;
+  }
+  if (value.textAlign !== undefined) {
+    if (!isCanvasTextAlign(value.textAlign)) return null;
+    patch.textAlign = value.textAlign;
+  }
+  if (value.align !== undefined) {
+    if (!isCanvasTextAlign(value.align)) return null;
+    patch.align = value.align;
+  }
+  if (value.parent !== undefined) {
+    if (value.parent !== null && typeof value.parent !== 'string') return null;
+    patch.parent = value.parent;
+  }
+  if (!Object.keys(patch).length) return null;
+  return patch;
+};
+
+const parseCanvasEdge = (value: unknown): CanvasEdge | null => {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== 'string' || typeof value.from !== 'string' || typeof value.to !== 'string') return null;
+  if (value.label !== undefined && typeof value.label !== 'string') return null;
+  const edge: CanvasEdge = { id: value.id, from: value.from, to: value.to };
+  if (typeof value.label === 'string') edge.label = value.label;
+  return edge;
+};
+
+const parseCanvasSection = (value: unknown): CanvasSection | null => {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== 'string' || typeof value.name !== 'string' || !isCanvasColor(value.color)) return null;
+  return { id: value.id, name: value.name, color: value.color };
+};
+
+const parseCanvasOps = (value: unknown): CanvasOp[] | null => {
+  if (!Array.isArray(value)) return null;
+  const ops: CanvasOp[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw) || typeof raw.op !== 'string') return null;
+    switch (raw.op) {
+      case 'node-add': {
+        const node = parseCanvasNode(raw.node);
+        if (!node) return null;
+        ops.push({ op: 'node-add', node });
+        break;
+      }
+      case 'node-patch': {
+        if (typeof raw.id !== 'string') return null;
+        const patch = parseCanvasNodePatch(raw.patch);
+        if (!patch) return null;
+        ops.push({ op: 'node-patch', id: raw.id, patch });
+        break;
+      }
+      case 'node-del':
+        if (typeof raw.id !== 'string') return null;
+        ops.push({ op: 'node-del', id: raw.id });
+        break;
+      case 'node-z':
+        if (typeof raw.id !== 'string' || (raw.to !== 'front' && raw.to !== 'back')) return null;
+        ops.push({ op: 'node-z', id: raw.id, to: raw.to });
+        break;
+      case 'edge-add': {
+        const edge = parseCanvasEdge(raw.edge);
+        if (!edge) return null;
+        ops.push({ op: 'edge-add', edge });
+        break;
+      }
+      case 'edge-patch':
+        if (typeof raw.id !== 'string') return null;
+        if (raw.label !== undefined && raw.label !== null && typeof raw.label !== 'string') return null;
+        ops.push(raw.label === undefined
+          ? { op: 'edge-patch', id: raw.id }
+          : { op: 'edge-patch', id: raw.id, label: raw.label });
+        break;
+      case 'edge-del':
+        if (typeof raw.id !== 'string') return null;
+        ops.push({ op: 'edge-del', id: raw.id });
+        break;
+      case 'sec-add': {
+        const section = parseCanvasSection(raw.section);
+        if (!section) return null;
+        ops.push({ op: 'sec-add', section });
+        break;
+      }
+      case 'sec-del':
+        if (typeof raw.id !== 'string') return null;
+        ops.push({ op: 'sec-del', id: raw.id });
+        break;
+      default:
+        return null;
+    }
+  }
+  return ops;
+};
+
+const parseCanvasRoster = (value: unknown): CanvasPeer[] => {
+  if (!Array.isArray(value)) return [];
+  const peers: CanvasPeer[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.username !== 'string') continue;
+    const peer: CanvasPeer = { id: raw.id, username: raw.username };
+    if (typeof raw.displayName === 'string') peer.displayName = raw.displayName;
+    if (typeof raw.avatarExt === 'string') peer.avatarExt = raw.avatarExt;
+    peers.push(peer);
+  }
+  return peers;
+};
+
+const parseCanvasUpdated = (value: JsonRecord): CanvasUpdatedFrame | null => {
+  const updatedAt = value.updatedAt;
+  const nodes = value.nodes;
+  const edges = value.edges;
+  if (updatedAt !== null && typeof updatedAt !== 'string') return null;
+  if (nodes !== undefined && !isNonNegativeInteger(nodes)) return null;
+  if (edges !== undefined && !isNonNegativeInteger(edges)) return null;
+  const frame: CanvasUpdatedFrame = {
+    type: 'canvas-updated',
+    updatedAt,
+  };
+  if (typeof value.by === 'string') frame.by = value.by;
+  if (nodes !== undefined) frame.nodes = nodes;
+  if (edges !== undefined) frame.edges = edges;
+  return frame;
+};
 
 export interface CanvasPeer {
   id: string;
@@ -57,8 +269,8 @@ function jwtUserId(token: string | null): string {
   if (!token) return '';
   try {
     const b64 = (token.split('.')[1] || '').replace(/-/g, '+').replace(/_/g, '/');
-    const payload = JSON.parse(atob(b64));
-    return typeof payload?.id === 'string' ? payload.id : '';
+    const payload: unknown = JSON.parse(atob(b64));
+    return isRecord(payload) && typeof payload.id === 'string' ? payload.id : '';
   } catch {
     return '';
   }
@@ -70,7 +282,7 @@ const CURSOR_STALE_MS = 12_000;
 export function useCanvasCursors(
   slug: string,
   handlers: {
-    onOps?: (ops: any[], by?: string) => void;
+    onOps?: (ops: CanvasOp[], by?: string) => void;
     onNudge?: (info: { updatedAt?: string | null; nodes?: number; edges?: number }) => void;
   }
 ): { peers: CanvasPeer[]; cursors: PeerCursorView[]; sendCursor: (x: number, y: number) => void } {
@@ -131,17 +343,18 @@ export function useCanvasCursors(
         return;
       }
       const ws = wsRef.current;
-      ws.onmessage = (ev: any) => {
+      ws.onmessage = (event: MessageEvent<string>) => {
         try {
-          const msg = JSON.parse(ev.data);
-          if (msg?.type === 'canvas-roster' && Array.isArray(msg.users)) {
+          const parsed: unknown = JSON.parse(event.data);
+          if (!isRecord(parsed)) return;
+          if (parsed.type === 'canvas-roster') {
             const self = jwtUserId(localStorage.getItem('wsd.token'));
-            const users: CanvasPeer[] = msg.users.filter((u: CanvasPeer) => u && u.id && u.id !== self);
+            const users = parseCanvasRoster(parsed.users).filter((user) => user.id !== self);
             setPeers(users);
             rosterRef.clear();
-            for (const u of users) rosterRef.set(u.id, u);
+            for (const user of users) rosterRef.set(user.id, user);
             // A departed peer's frozen cursor must go with them.
-            const ids = new Set(users.map((u) => u.id));
+            const ids = new Set(users.map((user) => user.id));
             let pruned = false;
             for (const id of [...cursorsRef.keys()]) {
               if (!ids.has(id)) { cursorsRef.delete(id); pruned = true; }
@@ -149,18 +362,21 @@ export function useCanvasCursors(
             if (pruned) publishCursors();
             return;
           }
-          if (msg?.type === 'cursor' && typeof msg.by === 'string' && Number.isFinite(msg.x) && Number.isFinite(msg.y)) {
-            const prev = cursorsRef.get(msg.by);
-            cursorsRef.set(msg.by, { x: msg.x, y: msg.y, n: (prev?.n ?? 0) + 1, at: Date.now() });
+          if (parsed.type === 'cursor' && typeof parsed.by === 'string' && isFiniteNumber(parsed.x) && isFiniteNumber(parsed.y)) {
+            const prev = cursorsRef.get(parsed.by);
+            cursorsRef.set(parsed.by, { x: parsed.x, y: parsed.y, n: (prev?.n ?? 0) + 1, at: Date.now() });
             publishCursors();
             return;
           }
-          if (msg?.type === 'canvas-ops' && Array.isArray(msg.ops)) {
-            handlersRef.current.onOps?.(msg.ops, msg.by);
+          if (parsed.type === 'canvas-ops') {
+            const ops = parseCanvasOps(parsed.ops);
+            if (!ops) return;
+            handlersRef.current.onOps?.(ops, typeof parsed.by === 'string' ? parsed.by : undefined);
             return;
           }
-          if (msg?.type === 'canvas-updated') {
-            handlersRef.current.onNudge?.({ updatedAt: msg.updatedAt, nodes: msg.nodes, edges: msg.edges });
+          if (parsed.type === 'canvas-updated') {
+            const frame = parseCanvasUpdated(parsed);
+            if (frame) handlersRef.current.onNudge?.(frame);
           }
         } catch { /* ignore malformed */ }
       };

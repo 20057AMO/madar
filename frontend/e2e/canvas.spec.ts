@@ -465,3 +465,136 @@ test('canvas connect mode links the clicked target and persists the edge', async
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }
 });
+
+test('canvas z-order and edge labels synchronize across collaborators', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const container = process.env.WSD_TEST_CONTAINER || 'wsd-pro';
+  const secret = readEnvValue('JWT_SECRET') ||
+    execFileSync('docker', ['exec', container, 'cat', '/app/data/jwt.secret'], { encoding: 'utf8' }).trim();
+  const users = JSON.parse(execFileSync('docker', ['exec', container, 'cat', '/app/data/users.json'], { encoding: 'utf8' }));
+  const admin = users.users?.find((entry: { id?: string; role?: string }) => entry.id && entry.role === 'admin');
+  if (!admin?.id) throw new Error('No admin user is available in the running container');
+  const adminToken = jwt.sign(
+    { id: admin.id, username: admin.username, role: admin.role, tv: admin.tokenVersion || 0, jti: 'canvas-sync-admin' },
+    secret,
+    { expiresIn: '10m' }
+  );
+  const headers = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+  const slug = `canvas-sync-${Date.now().toString(36)}-${testInfo.retry}`;
+  let projectCreated = false;
+  let collaboratorId: string | null = null;
+
+  try {
+    const collaboratorResponse = await fetch(`${BASE}/api/users`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        username: `canvas-sync-${Date.now().toString(36)}`,
+        password: `Canvas-sync!${Date.now().toString(36)}`,
+        role: 'editor',
+      }),
+    });
+    expect(collaboratorResponse.status, 'create an editor to produce remote canvas operations').toBe(201);
+    const collaborator = await collaboratorResponse.json();
+    collaboratorId = collaborator.id;
+    const collaboratorToken = jwt.sign(
+      {
+        id: collaborator.id,
+        username: collaborator.username,
+        role: collaborator.role,
+        tv: collaborator.tokenVersion || 0,
+        jti: 'canvas-sync-editor',
+      },
+      secret,
+      { expiresIn: '10m' }
+    );
+    const collaboratorHeaders = { Authorization: `Bearer ${collaboratorToken}`, 'Content-Type': 'application/json' };
+
+    const created = await fetch(`${BASE}/api/projects`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Canvas Sync Test', slug }),
+    });
+    expect(created.status, 'create a temporary project for the sync journey').toBe(201);
+    projectCreated = true;
+    const seeded = await fetch(`${BASE}/api/projects/${slug}/canvas`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        version: 1,
+        nodes: [
+          { id: 'sync-a', type: 'note', text: 'First', x: 40, y: 80, w: 220, h: 100, color: 'yellow' },
+          { id: 'sync-b', type: 'note', text: 'Second', x: 420, y: 80, w: 220, h: 100, color: 'blue' },
+          { id: 'sync-c', type: 'note', text: 'Third', x: 800, y: 80, w: 220, h: 100, color: 'green' },
+        ],
+        edges: [{ id: 'sync-edge', from: 'sync-a', to: 'sync-b' }],
+      }),
+    });
+    expect(seeded.status, 'seed nodes and an unlabeled edge').toBe(200);
+
+    await page.addInitScript((value) => {
+      localStorage.setItem('wsd.token', value);
+      localStorage.setItem('wsd.lang', 'en');
+    }, adminToken);
+    const canvasSocketReady = new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Canvas WebSocket roster did not arrive')), 15_000);
+      page.on('websocket', (socket) => {
+        if (!socket.url().includes(`/ws/projects/${slug}/canvas`)) return;
+        socket.on('framereceived', (frame) => {
+          const payload = typeof frame.payload === 'string' ? frame.payload : frame.payload.toString();
+          try {
+            if (JSON.parse(payload).type === 'canvas-roster') {
+              clearTimeout(timeout);
+              resolve();
+            }
+          } catch { /* ignore non-JSON frames */ }
+        });
+      });
+    });
+    await page.goto(`${BASE}/#/project/${slug}?tab=canvas`);
+    await expect(page.locator('.cn-node')).toHaveCount(3);
+    await canvasSocketReady;
+
+    const remoteOps = await fetch(`${BASE}/api/projects/${slug}/canvas/ops`, {
+      method: 'POST',
+      headers: collaboratorHeaders,
+      body: JSON.stringify({
+        ops: [
+          { op: 'node-z', id: 'sync-a', to: 'front' },
+          { op: 'edge-patch', id: 'sync-edge', label: 'Remote dependency' },
+        ],
+      }),
+    });
+    expect(remoteOps.status, 'apply remote z-order and edge-label operations').toBe(200);
+    await expect.poll(() =>
+      page.locator('.cn-node').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-id')))
+    ).toEqual(['sync-b', 'sync-c', 'sync-a']);
+    await expect(page.locator('.cn-edge-label')).toHaveText('Remote dependency');
+
+    await page.locator('.cn-edge[data-id="sync-edge"]').click({ force: true });
+    const edgeLabel = page.getByRole('textbox', { name: 'Arrow label' });
+    await expect(edgeLabel).toHaveValue('Remote dependency');
+    await edgeLabel.fill('Edited dependency');
+    await edgeLabel.press('Enter');
+    await expect.poll(async () => {
+      const response = await fetch(`${BASE}/api/projects/${slug}/canvas`, { headers });
+      const canvas = await response.json();
+      return canvas.edges.find((edge: { id: string }) => edge.id === 'sync-edge')?.label;
+    }).toBe('Edited dependency');
+
+    await page.locator('.cn-node[data-id="sync-b"]').click();
+    await page.getByRole('button', { name: 'Bring to front' }).click();
+    await expect.poll(async () => {
+      const response = await fetch(`${BASE}/api/projects/${slug}/canvas`, { headers });
+      const canvas = await response.json();
+      return canvas.nodes.map((node: { id: string }) => node.id);
+    }).toEqual(['sync-c', 'sync-a', 'sync-b']);
+  } finally {
+    if (projectCreated) {
+      await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+    }
+    if (collaboratorId) {
+      await fetch(`${BASE}/api/users/${collaboratorId}`, { method: 'DELETE', headers });
+    }
+  }
+});
