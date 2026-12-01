@@ -43,6 +43,7 @@ import { ensureServeRunning, probeServe } from './project-serve';
 import { publicProject, publicProjects } from './project-public';
 import { resolveContainedPath } from './workspace-paths-core';
 import { commandEnvironment, gitArgs, isAllowedGitRemote } from './project-git';
+import { getGitCredentialForRemote } from './git-credentials';
 import {
   WORKSPACE_MARKER_PATH,
   parseWorkspaceMarker,
@@ -1389,9 +1390,11 @@ export async function runProjectScript(slug: string, script: string): Promise<Sc
   return collectExecOutput(exec, { timeoutMs: 180_000, maxOutput: 300_000 });
 }
 
-function cloneFailure(statusCode: number): HttpError {
-  const err = new HttpError(statusCode, 'Git clone failed') as HttpError & { code: string };
-  err.code = 'CLONE_FAILED';
+type GitCloneError = HttpError & { code: string };
+
+function cloneFailure(statusCode: number, code = 'CLONE_FAILED', message = 'Git clone failed. Check the repository URL and remote access.'): GitCloneError {
+  const err = new HttpError(statusCode, message) as HttpError & { code: string };
+  err.code = code;
   return err;
 }
 
@@ -1399,7 +1402,8 @@ function cloneFailure(statusCode: number): HttpError {
 export async function cloneIntoWorkspace(
   slug: string,
   url: string,
-  userId?: string
+  userId?: string,
+  fullHistory = false,
 ): Promise<{ target: string }> {
   const projectSlug = validateProjectSlug(slug);
   // The base comes from the shared containment primitive, not from
@@ -1417,6 +1421,7 @@ export async function cloneIntoWorkspace(
   if (!isAllowedGitRemote(cleanUrl)) {
     throw new HttpError(400, 'Invalid git repository URL');
   }
+  const credential = await getGitCredentialForRemote(userId, cleanUrl);
 
   const existing = fs.readdirSync(base).filter((f) => f !== '.git');
   const target = existing.length === 0 ? base : path.join(base, repoName(cleanUrl));
@@ -1436,6 +1441,9 @@ export async function cloneIntoWorkspace(
     } catch {
       hasCommits = false;
     }
+    if (hasCommits) {
+      throw cloneFailure(409, 'CLONE_TARGET_EXISTS', 'This project already contains a Git repository. Cloning here would overwrite it.');
+    }
     if (!hasCommits) {
       fs.rmSync(path.join(base, '.git'), { recursive: true, force: true });
     }
@@ -1446,6 +1454,14 @@ export async function cloneIntoWorkspace(
   // non-recursive mkdir — atomic, and it refuses an existing leaf — then
   // re-prove containment through the primitive before handing it to git.
   if (relTarget !== '') {
+    try {
+      const targetStat = fs.lstatSync(target);
+      if (targetStat.isSymbolicLink() || !targetStat.isDirectory() || fs.readdirSync(target).length > 0) {
+        throw cloneFailure(409, 'CLONE_TARGET_EXISTS', 'A folder with this repository name already exists and is not empty.');
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
     try {
       fs.mkdirSync(target);
     } catch (err) {
@@ -1459,13 +1475,23 @@ export async function cloneIntoWorkspace(
 
   return new Promise((resolve, reject) => {
     let timedOut = false;
-    const proc = spawn('git', gitArgs(['clone', '--depth', '1', '--progress', '--', cleanUrl, target]), {
+    const stderrChunks: Buffer[] = [];
+    let stderrBytes = 0;
+    const cloneArgs = ['clone', ...(fullHistory ? [] : ['--depth', '1']), '--progress', '--', cleanUrl, target];
+    const proc = spawn('git', gitArgs(cloneArgs), {
       cwd: '/',
-      env: commandEnvironment(),
+      env: commandEnvironment(credential, cleanUrl),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     proc.stdout.on('data', () => {});
-    proc.stderr.on('data', () => {});
+    proc.stderr.on('data', (chunk: Buffer) => {
+      const available = Math.max(0, 16 * 1024 - stderrBytes);
+      if (available) {
+        const accepted = chunk.subarray(0, available);
+        stderrChunks.push(accepted);
+        stderrBytes += accepted.length;
+      }
+    });
     const timer = setTimeout(() => {
       timedOut = true;
       proc.kill('SIGKILL');
@@ -1476,8 +1502,18 @@ export async function cloneIntoWorkspace(
         recordActivity(projectSlug, 'cloned', { userId });
         resolve({ target: relTarget });
       } else {
-        console.warn(`[git] clone failed for '${projectSlug}'`, code ?? 'unknown', timedOut ? 'timeout' : '');
-        reject(cloneFailure(timedOut ? 504 : 502));
+        const diagnostic = Buffer.concat(stderrChunks).toString('utf8');
+        const failure = timedOut
+          ? cloneFailure(504, 'CLONE_TIMEOUT', 'Git clone timed out. Check the remote connection and try again.')
+          : /authentication failed|could not read username|invalid username or password|access denied|returned error: 40[13]/i.test(diagnostic)
+            ? cloneFailure(401, 'CLONE_AUTH_FAILED', 'The remote rejected authentication. Save a valid access token for this host and try again.')
+            : /could not resolve host|failed to connect|connection timed out|network is unreachable/i.test(diagnostic)
+              ? cloneFailure(502, 'CLONE_NETWORK_FAILED', 'Could not reach the Git host. Check the host name and network connection.')
+              : /repository not found|not found/i.test(diagnostic)
+                ? cloneFailure(404, 'CLONE_REPOSITORY_NOT_FOUND', 'The repository was not found or your account cannot access it.')
+                : cloneFailure(502);
+        console.warn(`[git] clone failed for '${projectSlug}'`, code ?? 'unknown', timedOut ? 'timeout' : failure.code);
+        reject(failure);
       }
     });
     proc.on('error', () => {

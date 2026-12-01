@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { canonicalProjectSlug } from './project-slug-core';
 import { resolveContainedPath } from './workspace-paths-core';
+import { getGitCredentialForRemote, type GitRemoteCredential } from './git-credentials';
 
 const MAX_REPOSITORIES = 20;
 const MAX_SCANNED_DIRECTORIES = 300;
@@ -34,6 +35,7 @@ export interface ProjectGitRepository {
   path: string;
   branch: string | null;
   branches: string[];
+  remoteBranches: string[];
   upstream: string | null;
   ahead: number;
   behind: number;
@@ -44,11 +46,13 @@ export interface ProjectGitRepository {
 
 export class ProjectGitError extends Error {
   readonly statusCode: number;
+  readonly code?: string;
 
-  constructor(statusCode: number, message: string) {
+  constructor(statusCode: number, message: string, code?: string) {
     super(message);
     this.name = 'ProjectGitError';
     this.statusCode = statusCode;
+    this.code = code;
   }
 }
 
@@ -60,13 +64,31 @@ interface GitResult {
   truncated: boolean;
 }
 
-export function commandEnvironment(): NodeJS.ProcessEnv {
+export function commandEnvironment(
+  credential?: GitRemoteCredential,
+  remoteUrl?: string,
+): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.startsWith('GIT_') && key !== 'GIT_SSH_AUTH_SOCK') delete env[key];
   }
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_TERMINAL_PROMPT = '0';
+  if (credential && remoteUrl) {
+    let remote: URL | undefined;
+    try { remote = new URL(remoteUrl); } catch { /* Invalid remotes do not receive credentials. */ }
+    if (
+      remote?.protocol === 'https:'
+      && !remote.username
+      && !remote.password
+      && !/[\r\n\0:]/.test(credential.username)
+      && !/[\r\n\0]/.test(credential.password)
+    ) {
+      env.GIT_CONFIG_COUNT = '1';
+      env.GIT_CONFIG_KEY_0 = `http.https://${remote.host.toLowerCase()}/.extraHeader`;
+      env.GIT_CONFIG_VALUE_0 = `Authorization: Basic ${Buffer.from(`${credential.username}:${credential.password}`).toString('base64')}`;
+    }
+  }
   return env;
 }
 
@@ -77,7 +99,7 @@ export function gitArgs(args: string[]): string[] {
 function runGit(
   cwd: string,
   args: string[],
-  options: { maxBytes?: number; timeoutMs?: number } = {},
+  options: { maxBytes?: number; timeoutMs?: number; credential?: GitRemoteCredential; remoteUrl?: string } = {},
 ): Promise<GitResult> {
   const maxBytes = options.maxBytes ?? 16 * 1024;
   const timeoutMs = options.timeoutMs ?? COMMAND_TIMEOUT_MS;
@@ -91,7 +113,7 @@ function runGit(
     let settled = false;
     const proc = spawn('git', gitArgs(args), {
       cwd,
-      env: commandEnvironment(),
+      env: commandEnvironment(options.credential, options.remoteUrl),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const timer = setTimeout(() => {
@@ -119,7 +141,7 @@ function runGit(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      reject(new ProjectGitError(503, `Git could not be started: ${err.message}`));
+      reject(new ProjectGitError(503, 'Git could not be started', 'GIT_START_FAILED'));
     });
     proc.once('close', (code) => {
       if (settled) return;
@@ -234,6 +256,14 @@ async function repositoryStatus(root: string, repoPath: string, dir: string): Pr
     throw new ProjectGitError(500, 'Unable to read Git branches for this repository');
   }
   const branches = branchList.stdout.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+  const remoteBranchList = await runGit(dir, ['for-each-ref', '--format=%(refname:short) %(symref)', 'refs/remotes']);
+  if (remoteBranchList.code !== 0 || remoteBranchList.timedOut) {
+    throw new ProjectGitError(500, 'Unable to read remote branches for this repository');
+  }
+  const remoteBranches = remoteBranchList.stdout.split(/\r?\n/)
+    .map((row) => row.trim().split(/\s+/, 2))
+    .filter(([name, symbolic]) => Boolean(name) && !symbolic)
+    .map(([name]) => name);
 
   const hasHead = (await runGit(dir, ['rev-parse', '--verify', 'HEAD'])).code === 0;
   const diffArgs = hasHead
@@ -248,6 +278,7 @@ async function repositoryStatus(root: string, repoPath: string, dir: string): Pr
     path: repoPath,
     branch,
     branches,
+    remoteBranches,
     upstream,
     ahead,
     behind,
@@ -316,7 +347,7 @@ function changePathspecs(changes: ProjectGitChange[]): string[] {
 async function withGitHooksDisabled<T>(
   dir: string,
   args: string[],
-  options: { maxBytes?: number; timeoutMs?: number } = {},
+  options: { maxBytes?: number; timeoutMs?: number; credential?: GitRemoteCredential; remoteUrl?: string } = {},
 ): Promise<GitResult> {
   const hooksPath = fs.mkdtempSync(path.join(os.tmpdir(), 'madar-git-hooks-'));
   try {
@@ -400,6 +431,8 @@ export function isAllowedGitRemote(url: string): boolean {
         && Boolean(parsed.hostname)
         && parsed.pathname.length > 1
         && !parsed.hostname.startsWith('-')
+        && (parsed.protocol !== 'https:' || (!parsed.username && !parsed.password))
+        && !parsed.password
         && (!username || /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(username)))) return false;
       host = parsed.hostname;
     } catch {
@@ -429,10 +462,20 @@ export function isAllowedGitRemote(url: string): boolean {
 
 export const isAllowedGitPushRemote = isAllowedGitRemote;
 
+async function validatedRemoteUrl(dir: string, remoteName: string, push: boolean, action: string): Promise<string> {
+  const result = await runGit(dir, ['remote', 'get-url', ...(push ? ['--push'] : []), '--all', remoteName]);
+  const urls = result.stdout.split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
+  if (result.code !== 0 || urls.length !== 1 || !isAllowedGitRemote(urls[0])) {
+    throw new ProjectGitError(400, `${action} supports one HTTPS or SSH remote only`, 'GIT_REMOTE_UNSUPPORTED');
+  }
+  return urls[0];
+}
+
 export async function pushProjectGit(
   workspacesRoot: string,
   rawSlug: unknown,
   rawRepoPath: unknown,
+  userId?: string,
 ): Promise<{ branch: string; upstream: string; output: string }> {
   const { projectRoot, repoPath, dir } = resolveProjectRepository(workspacesRoot, rawSlug, rawRepoPath);
   const status = await repositoryStatus(projectRoot, repoPath, dir);
@@ -451,21 +494,18 @@ export async function pushProjectGit(
   const refCheck = await runGit(dir, ['check-ref-format', mergeRef]);
   if (refCheck.code !== 0) throw new ProjectGitError(400, 'The upstream branch configuration is invalid');
 
-  const pushUrls = await runGit(dir, ['remote', 'get-url', '--push', '--all', remoteName]);
-  const urls = pushUrls.stdout.split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
-  if (pushUrls.code !== 0 || urls.length !== 1 || !isAllowedGitRemote(urls[0])) {
-    throw new ProjectGitError(400, 'Push supports one HTTPS or SSH remote only');
-  }
+  const remoteUrl = await validatedRemoteUrl(dir, remoteName, true, 'Push');
+  const credential = await getGitCredentialForRemote(userId, remoteUrl);
 
   const pushed = await runGit(dir, [
     '-c', 'core.sshCommand=ssh -F /dev/null',
     '-c', 'push.recurseSubmodules=no',
     '-c', 'credential.helper=',
     'push', '--no-verify', '--porcelain', '--', remoteName, `HEAD:${mergeRef}`,
-  ], { maxBytes: 16 * 1024, timeoutMs: REMOTE_TIMEOUT_MS });
-  if (pushed.timedOut) throw new ProjectGitError(504, 'Git push timed out');
+  ], { maxBytes: 16 * 1024, timeoutMs: REMOTE_TIMEOUT_MS, credential, remoteUrl });
+  if (pushed.timedOut) throw new ProjectGitError(504, 'Git push timed out', 'GIT_TIMEOUT');
   if (pushed.code !== 0) {
-    throw new ProjectGitError(502, `Git push failed (exit ${pushed.code ?? 'unknown'}). Check remote access and credentials.`);
+    throw new ProjectGitError(502, 'Git push failed. Check the saved credentials and remote access.', 'GIT_REMOTE_OPERATION_FAILED');
   }
 
   return {
@@ -551,6 +591,7 @@ export async function pullProjectGit(
   workspacesRoot: string,
   rawSlug: unknown,
   rawRepoPath: unknown,
+  userId?: string,
 ): Promise<{ branch: string; upstream: string; output: string }> {
   const { projectRoot, repoPath, dir } = resolveProjectRepository(workspacesRoot, rawSlug, rawRepoPath);
   const status = await repositoryStatus(projectRoot, repoPath, dir);
@@ -569,21 +610,18 @@ export async function pullProjectGit(
   const refCheck = await runGit(dir, ['check-ref-format', mergeRef]);
   if (refCheck.code !== 0) throw new ProjectGitError(400, 'The upstream branch configuration is invalid');
 
-  const remoteUrls = await runGit(dir, ['remote', 'get-url', '--all', remoteName]);
-  const urls = remoteUrls.stdout.split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
-  if (remoteUrls.code !== 0 || urls.length !== 1 || !isAllowedGitRemote(urls[0])) {
-    throw new ProjectGitError(400, 'Pull supports one HTTPS or SSH remote only');
-  }
+  const remoteUrl = await validatedRemoteUrl(dir, remoteName, false, 'Pull');
+  const credential = await getGitCredentialForRemote(userId, remoteUrl);
 
   const result = await withGitHooksDisabled(dir, [
     '-c', 'core.sshCommand=ssh -F /dev/null',
     '-c', 'credential.helper=',
     'pull', '--ff-only', '--no-rebase', '--no-edit', '--',
     remoteName, mergeRef.slice('refs/heads/'.length),
-  ], { maxBytes: 16 * 1024, timeoutMs: REMOTE_TIMEOUT_MS });
-  if (result.timedOut) throw new ProjectGitError(504, 'Git pull timed out');
+  ], { maxBytes: 16 * 1024, timeoutMs: REMOTE_TIMEOUT_MS, credential, remoteUrl });
+  if (result.timedOut) throw new ProjectGitError(504, 'Git pull timed out', 'GIT_TIMEOUT');
   if (result.code !== 0) {
-    throw new ProjectGitError(409, 'Git pull failed. The remote may have diverged or the repository may need attention.');
+    throw new ProjectGitError(409, 'Git pull failed. The remote may have diverged or the saved credentials need attention.', 'GIT_REMOTE_OPERATION_FAILED');
   }
   return {
     branch: status.branch,
@@ -592,12 +630,53 @@ export async function pullProjectGit(
   };
 }
 
+export async function fetchProjectGit(
+  workspacesRoot: string,
+  rawSlug: unknown,
+  rawRepoPath: unknown,
+  userId?: string,
+): Promise<{ remote: string }> {
+  const { projectRoot, repoPath, dir } = resolveProjectRepository(workspacesRoot, rawSlug, rawRepoPath);
+  const status = await repositoryStatus(projectRoot, repoPath, dir);
+  const remotesResult = await runGit(dir, ['remote']);
+  const remotes = remotesResult.stdout.split(/\r?\n/).map((value) => value.trim()).filter((value) => /^[A-Za-z0-9._-]+$/.test(value));
+  if (remotesResult.code !== 0 || remotes.length === 0) {
+    throw new ProjectGitError(409, 'Add an HTTPS or SSH remote before fetching.', 'GIT_NO_REMOTE');
+  }
+  const configuredRemote = status?.branch
+    ? await gitOutput(dir, ['config', '--get', `branch.${status.branch}.remote`])
+    : null;
+  const remoteName = configuredRemote && configuredRemote !== '.'
+    ? configuredRemote
+    : remotes.includes('origin')
+      ? 'origin'
+      : remotes.length === 1
+        ? remotes[0]
+        : null;
+  if (!remoteName || !remotes.includes(remoteName)) {
+    throw new ProjectGitError(409, 'Choose a branch with an upstream or configure a single default remote before fetching.', 'GIT_REMOTE_AMBIGUOUS');
+  }
+  const remoteUrl = await validatedRemoteUrl(dir, remoteName, false, 'Fetch');
+  const credential = await getGitCredentialForRemote(userId, remoteUrl);
+  const result = await runGit(dir, [
+    '-c', 'core.sshCommand=ssh -F /dev/null',
+    '-c', 'credential.helper=',
+    'fetch', '--prune', '--no-recurse-submodules', '--', remoteName,
+  ], { maxBytes: 16 * 1024, timeoutMs: REMOTE_TIMEOUT_MS, credential, remoteUrl });
+  if (result.timedOut) throw new ProjectGitError(504, 'Git fetch timed out', 'GIT_TIMEOUT');
+  if (result.code !== 0) {
+    throw new ProjectGitError(502, 'Git fetch failed. Check the saved credentials and remote access.', 'GIT_REMOTE_OPERATION_FAILED');
+  }
+  return { remote: remoteName };
+}
+
 export async function checkoutProjectGitBranch(
   workspacesRoot: string,
   rawSlug: unknown,
   rawRepoPath: unknown,
   rawBranch: unknown,
   create: boolean,
+  rawRemoteBranch?: unknown,
 ): Promise<{ branch: string }> {
   const { projectRoot, repoPath, dir } = resolveProjectRepository(workspacesRoot, rawSlug, rawRepoPath);
   if (typeof rawBranch !== 'string' || rawBranch.length > 255 || rawBranch.trim() !== rawBranch || !rawBranch || /[\0-\x1F\x7F]/.test(rawBranch)) {
@@ -608,6 +687,30 @@ export async function checkoutProjectGitBranch(
 
   const status = await repositoryStatus(projectRoot, repoPath, dir);
   if (status?.changes.length) throw new ProjectGitError(409, 'Commit or discard local changes before switching branches');
+  if (rawRemoteBranch !== undefined) {
+    if (
+      typeof rawRemoteBranch !== 'string'
+      || rawRemoteBranch.length > 255
+      || rawRemoteBranch.trim() !== rawRemoteBranch
+      || !status?.remoteBranches.includes(rawRemoteBranch)
+      || rawRemoteBranch.split('/').length < 2
+    ) {
+      throw new ProjectGitError(404, 'Remote branch not found. Fetch the remote and try again.', 'GIT_REMOTE_BRANCH_NOT_FOUND');
+    }
+    const localBranch = rawRemoteBranch.slice(rawRemoteBranch.indexOf('/') + 1);
+    const localRefCheck = await runGit(dir, ['check-ref-format', '--branch', localBranch]);
+    if (localRefCheck.code !== 0) throw new ProjectGitError(400, 'Invalid remote branch name', 'GIT_BRANCH_INVALID');
+    if (rawBranch !== localBranch) throw new ProjectGitError(400, 'Local branch name must match the selected remote branch', 'GIT_BRANCH_INVALID');
+    const exists = status.branches.includes(localBranch);
+    if (exists) {
+      const result = await withGitHooksDisabled(dir, ['checkout', '-q', localBranch], { timeoutMs: REMOTE_TIMEOUT_MS });
+      assertGitSuccess(result, 'branch switch');
+    } else {
+      const result = await withGitHooksDisabled(dir, ['checkout', '-q', '--track', '-b', localBranch, rawRemoteBranch], { timeoutMs: REMOTE_TIMEOUT_MS });
+      assertGitSuccess(result, 'remote branch checkout');
+    }
+    return { branch: localBranch };
+  }
   const exists = status?.branches.includes(rawBranch) ?? false;
   if (create && exists) throw new ProjectGitError(409, 'That local branch already exists');
   if (!create && !exists) throw new ProjectGitError(404, 'Local branch not found');

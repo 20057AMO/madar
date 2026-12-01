@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
-import { Download, TriangleAlert, Globe, Copy, Loader2, Check, X, Pencil, FileArchive, Folder, FileText, FileCode, FileJson, FileImage, Home, Bot, FolderOpen, ScrollText, SquareTerminal, StickyNote, Wrench, Users, Camera, PenTool, History, MessageSquare, BrainCircuit, Link2, Sparkles, Lightbulb, GitBranch, RefreshCw, Upload } from 'lucide-preact';
+import { Download, TriangleAlert, Globe, Copy, Loader2, Check, X, Pencil, FileArchive, Folder, FileText, FileCode, FileJson, FileImage, Home, Bot, FolderOpen, ScrollText, SquareTerminal, StickyNote, Wrench, Users, Camera, PenTool, History, MessageSquare, BrainCircuit, Link2, Sparkles, Lightbulb, GitBranch, RefreshCw, Upload, KeyRound, Trash2 } from 'lucide-preact';
 import { useHashLocation } from 'wouter/use-hash-location';
 import {
   getProject,
@@ -15,6 +15,10 @@ import {
   cloneProject,
   getProjectGit,
   pushProjectGit,
+  fetchProjectGit,
+  getGitCredentials,
+  saveGitCredential,
+  deleteGitCredential,
   stageProjectGit,
   unstageProjectGit,
   commitProjectGit,
@@ -56,6 +60,7 @@ import type {
   ChatContext,
   ProjectGitRepository,
   ProjectGitChange,
+  GitCredentialMeta,
 } from '../api';
 import { NotesPanel } from '../components/NotesPanel';
 import { ReviewsPanel } from '../components/ReviewsPanel';
@@ -865,9 +870,11 @@ function OverviewPanel({
   const [cloneUrl, setCloneUrl] = useState('');
   const [cloning, setCloning] = useState(false);
   const [cloneMsg, setCloneMsg] = useState<string | null>(null);
+  const [cloneFullHistory, setCloneFullHistory] = useState(false);
   const [gitRepositories, setGitRepositories] = useState<ProjectGitRepository[]>([]);
   const [gitRepoPath, setGitRepoPath] = useState('');
   const [gitLoading, setGitLoading] = useState(false);
+  const [gitFetching, setGitFetching] = useState(false);
   const [gitPushing, setGitPushing] = useState(false);
   const [gitWorking, setGitWorking] = useState(false);
   const [gitOperation, setGitOperation] = useState<'stage' | 'unstage' | 'commit' | 'pull' | 'branch-create' | 'branch-switch' | null>(null);
@@ -883,7 +890,16 @@ function OverviewPanel({
   const [gitCommitText, setGitCommitText] = useState('');
   const [gitAuthor, setGitAuthor] = useState(gitAuthorName);
   const [gitEmail, setGitEmail] = useState(gitAuthorEmail);
+  const [gitUseRepositoryIdentity, setGitUseRepositoryIdentity] = useState(true);
   const [gitNewBranch, setGitNewBranch] = useState('');
+  const [gitRemoteBranch, setGitRemoteBranch] = useState('');
+  const [gitCredentials, setGitCredentials] = useState<GitCredentialMeta[]>([]);
+  const [gitCredentialHost, setGitCredentialHost] = useState('');
+  const [gitCredentialUsername, setGitCredentialUsername] = useState('');
+  const [gitCredentialPassword, setGitCredentialPassword] = useState('');
+  const [gitCredentialSaving, setGitCredentialSaving] = useState(false);
+  const [gitCredentialMessage, setGitCredentialMessage] = useState<string | null>(null);
+  const [gitCredentialError, setGitCredentialError] = useState(false);
   const gitRequestRef = useRef(0);
   const cloneUrlRef = useRef<HTMLInputElement | null>(null);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
@@ -962,6 +978,31 @@ function OverviewPanel({
             ? t('project.gitNothingToPush')
             : null
     : null;
+  const gitPullBlockReason = selectedGitRepo
+    ? !selectedGitRepo.upstream
+      ? t('project.gitNoUpstream')
+      : selectedGitRepo.changes.length > 0
+        ? t('project.gitPullDirtyHint')
+        : null
+    : null;
+  const gitBranchBlockReason = selectedGitRepo?.changes.length ? t('project.gitBranchDirtyHint') : null;
+  const gitErrorMessage = (err: any, fallback: string) => {
+    const keyByCode: Record<string, string> = {
+      CLONE_AUTH_FAILED: 'gitCloneAuthFailed',
+      CLONE_NETWORK_FAILED: 'gitCloneNetworkFailed',
+      CLONE_REPOSITORY_NOT_FOUND: 'gitCloneNotFound',
+      CLONE_TARGET_EXISTS: 'gitCloneTargetExists',
+      CLONE_TIMEOUT: 'gitCloneTimeout',
+      GIT_NO_REMOTE: 'gitNoRemote',
+      GIT_REMOTE_AMBIGUOUS: 'gitRemoteAmbiguous',
+      GIT_REMOTE_BRANCH_NOT_FOUND: 'gitRemoteBranchMissing',
+      GIT_REMOTE_OPERATION_FAILED: 'gitRemoteOperationFailed',
+      GIT_REMOTE_UNSUPPORTED: 'gitRemoteUnsupported',
+      GIT_TIMEOUT: 'gitRemoteTimeout',
+    };
+    const key = typeof err?.code === 'string' ? keyByCode[err.code] : undefined;
+    return key ? t(`project.${key}`) : fallback;
+  };
   useEffect(() => {
     const gitSelN = selectedGitFiles.filter((p) => gitAllPaths.includes(p)).length;
     if (selectAllRef.current) {
@@ -995,6 +1036,32 @@ function OverviewPanel({
     }
   };
 
+  const refreshGitCredentials = async () => {
+    if (readOnly) return;
+    try {
+      const { credentials } = await getGitCredentials(slug);
+      setGitCredentials(credentials);
+    } catch {
+      setGitCredentialError(true);
+      setGitCredentialMessage(t('project.gitCredentialLoadFailed'));
+    }
+  };
+
+  const fetchGitUpdates = async () => {
+    if (!selectedGitRepo) return;
+    setGitFetching(true);
+    setGitMessage(null);
+    try {
+      const { remote } = await fetchProjectGit(slug, selectedGitRepo.path);
+      setGitMessage(t('project.gitFetchSuccess', { remote }), 'ok');
+      await refreshGitStatus(true);
+    } catch (err) {
+      setGitMessage(gitErrorMessage(err, t('project.gitFetchFailed')), 'err');
+    } finally {
+      setGitFetching(false);
+    }
+  };
+
   const pushGitChanges = async () => {
     if (!selectedGitRepo) return;
     setConfirmGitPush(false);
@@ -1004,8 +1071,8 @@ function OverviewPanel({
       await pushProjectGit(slug, selectedGitRepo.path);
       setGitMessage(t('project.gitPushSuccess', { branch: selectedGitRepo.branch || '' }), 'ok');
       void refreshGitStatus(true);
-    } catch {
-      setGitMessage(t('project.gitPushFailed'), 'err');
+    } catch (err) {
+      setGitMessage(gitErrorMessage(err, t('project.gitPushFailed')), 'err');
     } finally {
       setGitPushing(false);
     }
@@ -1024,8 +1091,8 @@ function OverviewPanel({
       const result = await operation();
       setGitMessage(successMessage(result), 'ok');
       void refreshGitStatus(true);
-    } catch {
-      setGitMessage(failureLabel, 'err');
+    } catch (err) {
+      setGitMessage(gitErrorMessage(err, failureLabel), 'err');
     } finally {
       setGitWorking(false);
       setGitOperation(null);
@@ -1060,10 +1127,16 @@ function OverviewPanel({
   };
 
   const commitGitChanges = () => {
-    if (!selectedGitRepo) return;
+    if (!selectedGitRepo || (!gitUseRepositoryIdentity && (!gitAuthor.trim() || !gitEmail.trim()))) return;
     void runGitMutation(
       'commit',
-      () => commitProjectGit(slug, selectedGitRepo.path, gitCommitText, gitAuthor, gitEmail),
+      () => commitProjectGit(
+        slug,
+        selectedGitRepo.path,
+        gitCommitText,
+        gitUseRepositoryIdentity ? '' : gitAuthor,
+        gitUseRepositoryIdentity ? '' : gitEmail,
+      ),
       (result) => {
         setGitCommitText('');
         return t('project.gitCommitSuccess', { commit: result.commit });
@@ -1098,9 +1171,65 @@ function OverviewPanel({
     );
   };
 
+  const trackRemoteGitBranch = () => {
+    if (!selectedGitRepo || !gitRemoteBranch) return;
+    const localBranch = gitRemoteBranch.slice(gitRemoteBranch.indexOf('/') + 1);
+    void runGitMutation(
+      'branch-switch',
+      () => checkoutProjectGitBranch(slug, selectedGitRepo.path, localBranch, false, gitRemoteBranch),
+      (result) => {
+        setGitRemoteBranch('');
+        return t('project.gitBranchSwitchSuccess', { branch: result.branch });
+      },
+      t('project.gitBranchFailed'),
+    );
+  };
+
+  const saveGitCredentialForHost = async () => {
+    if (!gitCredentialHost.trim() || !gitCredentialUsername.trim() || !gitCredentialPassword) return;
+    setGitCredentialSaving(true);
+    setGitCredentialMessage(null);
+    setGitCredentialError(false);
+    try {
+      const { credential } = await saveGitCredential(
+        slug,
+        gitCredentialHost,
+        gitCredentialUsername,
+        gitCredentialPassword,
+      );
+      setGitCredentials((current) => [
+        ...current.filter((item) => item.host !== credential.host),
+        credential,
+      ].sort((a, b) => a.host.localeCompare(b.host)));
+      setGitCredentialHost('');
+      setGitCredentialUsername('');
+      setGitCredentialPassword('');
+      setGitCredentialMessage(t('project.gitCredentialSaved', { host: credential.host }));
+    } catch (err: any) {
+      setGitCredentialError(true);
+      setGitCredentialMessage(err?.message || t('project.gitCredentialSaveFailed'));
+    } finally {
+      setGitCredentialSaving(false);
+    }
+  };
+
+  const removeGitCredentialForHost = async (host: string) => {
+    setGitCredentialMessage(null);
+    setGitCredentialError(false);
+    try {
+      await deleteGitCredential(slug, host);
+      setGitCredentials((current) => current.filter((item) => item.host !== host));
+      setGitCredentialMessage(t('project.gitCredentialRemoved', { host }));
+    } catch (err: any) {
+      setGitCredentialError(true);
+      setGitCredentialMessage(err?.message || t('project.gitCredentialRemoveFailed'));
+    }
+  };
+
   useEffect(() => {
     setGitAuthor(gitAuthorName);
     setGitEmail(gitAuthorEmail);
+    setGitUseRepositoryIdentity(true);
   }, [slug, gitAuthorName, gitAuthorEmail]);
 
   const visible = useDocumentVisible();
@@ -1111,7 +1240,10 @@ function OverviewPanel({
   const effectiveStats = liveStats || stats;
 
   useEffect(() => {
-    if (activeSec === 'ov-git') void refreshGitStatus();
+    if (activeSec === 'ov-git') {
+      void refreshGitStatus();
+      void refreshGitCredentials();
+    }
     return () => { gitRequestRef.current++; };
   }, [slug, activeSec]);
 
@@ -1238,12 +1370,12 @@ function OverviewPanel({
     setCloning(true);
     setCloneMsg(null);
     try {
-      const r = await cloneProject(slug, cloneUrl.trim());
+      const r = await cloneProject(slug, cloneUrl.trim(), cloneFullHistory);
       setCloneMsg(t('cfg.cloneOk', { target: r.target || t('cfg.cloneRoot') }));
       setCloneUrl('');
       onChanged();
-    } catch {
-      setCloneMsg(t('cfg.cloneFailGeneric'));
+    } catch (err) {
+      setCloneMsg(gitErrorMessage(err, t('project.gitCloneFailed')));
     } finally {
       setCloning(false);
     }
@@ -1809,7 +1941,7 @@ function OverviewPanel({
               aria-label={t('project.gitRefresh')}
               title={t('project.gitRefresh')}
               onClick={() => void refreshGitStatus()}
-              disabled={gitLoading || gitWorking || gitPushing}
+              disabled={gitLoading || gitWorking || gitPushing || gitFetching}
             >
               {gitLoading
                 ? <Loader2 width={14} height={14} class="icon spin" />
@@ -1883,7 +2015,7 @@ function OverviewPanel({
                           class="modern-input"
                           aria-label={t('project.gitBranch')}
                           value={selectedGitRepo.branch ?? ''}
-                          disabled={gitWorking || gitPushing || selectedGitRepo.changes.length > 0}
+                          disabled={gitWorking || gitPushing || gitFetching || selectedGitRepo.changes.length > 0}
                           onChange={(e: any) => changeGitBranch(e.target.value, false)}
                         >
                           {!selectedGitRepo.branch && <option value="">{t('project.gitDetached')}</option>}
@@ -1892,12 +2024,38 @@ function OverviewPanel({
                           ))}
                         </select>
                       )}
+                      {gitBranchBlockReason && <span class="git-status-note">{gitBranchBlockReason}</span>}
+                      {selectedGitRepo.remoteBranches.length > 0 && (
+                        <>
+                          <select
+                            class="modern-input"
+                            aria-label={t('project.gitRemoteBranch')}
+                            value={gitRemoteBranch}
+                            disabled={gitWorking || gitPushing || gitFetching || selectedGitRepo.changes.length > 0}
+                            onChange={(e: any) => setGitRemoteBranch(e.target.value)}
+                          >
+                            <option value="">{t('project.gitSelectRemoteBranch')}</option>
+                            {selectedGitRepo.remoteBranches.map((branch) => (
+                              <option key={branch} value={branch}>{branch}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            class="btn-ghost sm"
+                            onClick={trackRemoteGitBranch}
+                            disabled={gitWorking || gitPushing || gitFetching || selectedGitRepo.changes.length > 0 || !gitRemoteBranch}
+                          >
+                            <GitBranch width={13} height={13} class="icon" />
+                            {t('project.gitTrackRemoteBranch')}
+                          </button>
+                        </>
+                      )}
                       <input
                         class="modern-input"
                         aria-label={t('project.gitNewBranch')}
                         placeholder={t('project.gitNewBranch')}
                         value={gitNewBranch}
-                        disabled={gitWorking || gitPushing || selectedGitRepo.changes.length > 0}
+                        disabled={gitWorking || gitPushing || gitFetching || selectedGitRepo.changes.length > 0}
                         onInput={(e: any) => setGitNewBranch(e.target.value)}
                         onKeyDown={(e: any) => e.key === 'Enter' && changeGitBranch(gitNewBranch.trim(), true)}
                       />
@@ -1905,7 +2063,7 @@ function OverviewPanel({
                         type="button"
                         class="btn-ghost sm"
                         onClick={() => changeGitBranch(gitNewBranch.trim(), true)}
-                        disabled={gitWorking || gitPushing || selectedGitRepo.changes.length > 0 || !gitNewBranch.trim()}
+                        disabled={gitWorking || gitPushing || gitFetching || selectedGitRepo.changes.length > 0 || !gitNewBranch.trim()}
                       >
                         {gitOperation === 'branch-create'
                           ? <Loader2 width={13} height={13} class="icon spin" />
@@ -1918,14 +2076,26 @@ function OverviewPanel({
                     {selectedGitRepo.ahead > 0 && <span class="git-count ahead">{t('project.gitAhead', { count: selectedGitRepo.ahead })}</span>}
                     {selectedGitRepo.behind > 0 && <span class="git-count behind">{t('project.gitBehind', { count: selectedGitRepo.behind })}</span>}
                     {gitPushBlockReason && <span id="git-push-block-reason" class="git-status-note" title={gitPushBlockReason}>{gitPushBlockReason}</span>}
+                    {gitPullBlockReason && <span class="git-status-note">{gitPullBlockReason}</span>}
                     {gitOperation === 'branch-switch' && <span class="git-status-note">{t('project.gitSwitchingBranch')}</span>}
                     {!readOnly && (
                       <>
                         <button
                           type="button"
                           class="btn-ghost sm"
+                          onClick={() => void fetchGitUpdates()}
+                          disabled={gitWorking || gitPushing || gitFetching}
+                        >
+                          {gitFetching
+                            ? <Loader2 width={13} height={13} class="icon spin" />
+                            : <Download width={13} height={13} class="icon" />}
+                          {gitFetching ? t('project.gitFetching') : t('project.gitFetch')}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-ghost sm"
                           onClick={() => setConfirmGitPull(true)}
-                          disabled={gitWorking || gitPushing || !selectedGitRepo.upstream || selectedGitRepo.changes.length > 0}
+                          disabled={gitWorking || gitPushing || gitFetching || !selectedGitRepo.upstream || selectedGitRepo.changes.length > 0}
                         >
                           {gitOperation === 'pull'
                             ? <Loader2 width={13} height={13} class="icon spin" />
@@ -1936,7 +2106,7 @@ function OverviewPanel({
                           type="button"
                           class="btn-primary sm git-push-button"
                           onClick={() => setConfirmGitPush(true)}
-                          disabled={gitWorking || gitPushing || !selectedGitRepo.upstream || selectedGitRepo.ahead === 0 || selectedGitRepo.behind > 0}
+                          disabled={gitWorking || gitPushing || gitFetching || !selectedGitRepo.upstream || selectedGitRepo.ahead === 0 || selectedGitRepo.behind > 0}
                           aria-describedby={gitPushBlockReason ? 'git-push-block-reason' : undefined}
                         >
                           {gitPushing
@@ -1963,7 +2133,7 @@ function OverviewPanel({
                               aria-label={t('project.gitSelectAll')}
                               aria-describedby="git-selected-count"
                               checked={gitAllPaths.length > 0 && gitAllPaths.every((path) => selectedGitFiles.includes(path))}
-                              disabled={gitWorking || gitPushing}
+                              disabled={gitWorking || gitPushing || gitFetching}
                               onChange={(e: any) => {
                                 const checked = e.currentTarget.checked;
                                 setSelectedGitFiles((current) => checked
@@ -1980,7 +2150,7 @@ function OverviewPanel({
                             type="button"
                             class="btn-ghost sm"
                             onClick={stageSelectedGitFiles}
-                            disabled={gitWorking || gitPushing || !selectedUnstagedPaths.length}
+                            disabled={gitWorking || gitPushing || gitFetching || !selectedUnstagedPaths.length}
                           >
                             {gitOperation === 'stage'
                               ? <Loader2 width={13} height={13} class="icon spin" />
@@ -1991,7 +2161,7 @@ function OverviewPanel({
                             type="button"
                             class="btn-ghost sm"
                             onClick={unstageSelectedGitFiles}
-                            disabled={gitWorking || gitPushing || !selectedStagedPaths.length}
+                            disabled={gitWorking || gitPushing || gitFetching || !selectedStagedPaths.length}
                           >
                             {gitOperation === 'unstage'
                               ? <Loader2 width={13} height={13} class="icon spin" />
@@ -2009,7 +2179,7 @@ function OverviewPanel({
                                   type="checkbox"
                                   aria-label={t('project.gitSelectFile', { path: gitChangePath(change) })}
                                   checked={selectedGitFiles.includes(change.path)}
-                                  disabled={gitWorking || gitPushing}
+                                  disabled={gitWorking || gitPushing || gitFetching}
                                   onChange={(e: any) => {
                                     const checked = e.currentTarget.checked;
                                     setSelectedGitFiles((current) => checked
@@ -2038,6 +2208,15 @@ function OverviewPanel({
                   )}
                   {!readOnly && (
                     <div class="git-commit-box">
+                      <label class="git-repo-identity">
+                        <input
+                          type="checkbox"
+                          checked={gitUseRepositoryIdentity}
+                          onChange={(e: any) => setGitUseRepositoryIdentity(e.currentTarget.checked)}
+                          disabled={gitWorking || gitPushing || gitFetching}
+                        />
+                        <span>{t('project.gitUseRepositoryIdentity')}</span>
+                      </label>
                       <div class="git-author-row">
                         <input
                           class="modern-input"
@@ -2045,7 +2224,7 @@ function OverviewPanel({
                           placeholder={t('project.gitAuthorName')}
                           value={gitAuthor}
                           onInput={(e: any) => setGitAuthor(e.target.value)}
-                          disabled={gitWorking || gitPushing}
+                          disabled={gitUseRepositoryIdentity || gitWorking || gitPushing || gitFetching}
                         />
                         <input
                           class="modern-input"
@@ -2054,7 +2233,7 @@ function OverviewPanel({
                           placeholder={t('project.gitAuthorEmail')}
                           value={gitEmail}
                           onInput={(e: any) => setGitEmail(e.target.value)}
-                          disabled={gitWorking || gitPushing}
+                          disabled={gitUseRepositoryIdentity || gitWorking || gitFetching}
                         />
                       </div>
                       <div class="git-status-note">{t('project.gitAuthorHint')}</div>
@@ -2073,7 +2252,7 @@ function OverviewPanel({
                               commitGitChanges();
                             }
                           }}
-                          disabled={gitWorking || gitPushing}
+                          disabled={gitWorking || gitPushing || gitFetching}
                         />
                         <button
                           type="button"
@@ -2082,10 +2261,10 @@ function OverviewPanel({
                           disabled={
                             gitWorking
                             || gitPushing
+                            || gitFetching
+                            || (!gitUseRepositoryIdentity && (!gitAuthor.trim() || !gitEmail.trim()))
                             || !selectedGitRepo.changes.some((change) => change.staged)
                             || !gitCommitText.trim()
-                            || !gitAuthor.trim()
-                            || !gitEmail.trim()
                           }
                         >
                           {gitOperation === 'commit'
@@ -2111,6 +2290,79 @@ function OverviewPanel({
             </>
           )}
 
+          {!readOnly && (
+            <details class="git-credentials">
+              <summary><KeyRound width={14} height={14} class="icon" /> {t('project.gitCredentialsTitle')}</summary>
+              <p class="git-status-note">{t('project.gitCredentialsHint')}</p>
+              {gitCredentials.length > 0 ? (
+                <ul class="git-credential-list" role="list">
+                  {gitCredentials.map((credential) => (
+                    <li key={credential.host}>
+                      <span><b>{credential.host}</b><small>{credential.username}</small></span>
+                      <button
+                        type="button"
+                        class="btn-ghost sm icon-only danger-icon"
+                        aria-label={t('project.gitCredentialRemove', { host: credential.host })}
+                        title={t('project.gitCredentialRemove', { host: credential.host })}
+                        onClick={() => void removeGitCredentialForHost(credential.host)}
+                        disabled={gitCredentialSaving}
+                      >
+                        <Trash2 width={13} height={13} class="icon" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div class="git-status-note">{t('project.gitNoCredentials')}</div>
+              )}
+              <div class="git-credential-form">
+                <input
+                  class="modern-input"
+                  aria-label={t('project.gitCredentialHost')}
+                  placeholder={t('project.gitCredentialHost')}
+                  autoComplete="url"
+                  value={gitCredentialHost}
+                  onInput={(e: any) => setGitCredentialHost(e.target.value)}
+                  disabled={gitCredentialSaving}
+                />
+                <input
+                  class="modern-input"
+                  aria-label={t('project.gitCredentialUsername')}
+                  placeholder={t('project.gitCredentialUsername')}
+                  autoComplete="username"
+                  value={gitCredentialUsername}
+                  onInput={(e: any) => setGitCredentialUsername(e.target.value)}
+                  disabled={gitCredentialSaving}
+                />
+                <input
+                  class="modern-input"
+                  type="password"
+                  aria-label={t('project.gitCredentialToken')}
+                  placeholder={t('project.gitCredentialToken')}
+                  autoComplete="new-password"
+                  value={gitCredentialPassword}
+                  onInput={(e: any) => setGitCredentialPassword(e.target.value)}
+                  disabled={gitCredentialSaving}
+                />
+                <button
+                  type="button"
+                  class="btn-ghost sm"
+                  onClick={() => void saveGitCredentialForHost()}
+                  disabled={gitCredentialSaving || !gitCredentialHost.trim() || !gitCredentialUsername.trim() || !gitCredentialPassword}
+                >
+                  {gitCredentialSaving
+                    ? <Loader2 width={13} height={13} class="icon spin" />
+                    : <Check width={13} height={13} class="icon" />}
+                  {gitCredentialSaving ? t('project.gitCredentialSaving') : t('project.gitCredentialSave')}
+                </button>
+              </div>
+              {gitCredentialMessage && (
+                <div class={`git-message${gitCredentialError ? ' err' : ' ok'}`} role="status" aria-live="polite">
+                  {gitCredentialMessage}
+                </div>
+              )}
+            </details>
+          )}
           <div class="git-clone">
             <div>
               <div class="ov-section-label">{t('project.cloneFromGit')}</div>
@@ -2129,12 +2381,21 @@ function OverviewPanel({
                   onInput={(e: any) => setCloneUrl(e.target.value)}
                   onKeyDown={(e: any) => e.key === 'Enter' && void doClone()}
                 />
-                <button class="btn-ghost sm" onClick={() => void doClone()} disabled={cloning || gitWorking || gitPushing || !cloneUrl.trim()}>
+                <button class="btn-ghost sm" onClick={() => void doClone()}                 disabled={cloning || gitWorking || gitPushing || gitFetching || !cloneUrl.trim()}>
                   {cloning
                     ? <Loader2 width={13} height={13} class="icon spin" />
                     : <GitBranch width={13} height={13} class="icon" />}
                   {cloning ? t('project.cloning') : t('project.clone')}
                 </button>
+                <label class="git-history-option">
+                  <input
+                    type="checkbox"
+                    checked={cloneFullHistory}
+                    onChange={(e: any) => setCloneFullHistory(e.currentTarget.checked)}
+                    disabled={cloning}
+                  />
+                  <span>{t('project.gitFullHistory')}</span>
+                </label>
               </div>
             )}
             <div class="git-message" role="status" aria-live="polite">{cloneMsg ?? ''}</div>

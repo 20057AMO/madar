@@ -54,12 +54,14 @@ import { recordActivity, listActivity } from './services/project-activity';
 import {
   checkoutProjectGitBranch,
   commitProjectGit,
+  fetchProjectGit,
   listProjectGitRepositories,
   pullProjectGit,
   pushProjectGit,
   stageProjectGitFiles,
   unstageProjectGitFiles,
 } from './services/project-git';
+import { listGitCredentials, removeAllGitCredentials, removeGitCredential, saveGitCredential } from './services/git-credentials';
 
 import { exportProjectSnapshot, importProjectSnapshot } from './services/project-snapshots';
 import { exportProjectZip } from './services/project-zip';
@@ -948,7 +950,7 @@ app.patch('/api/users/:userId/password', requireAdmin, authLimiter, async (req: 
   }
 });
 
-app.delete('/api/users/:userId', requireAdmin, userAdminLimiter, (req: any, res) => {
+app.delete('/api/users/:userId', requireAdmin, userAdminLimiter, async (req: any, res) => {
   // Prevent admin from deleting themselves
   if (req.params.userId === req.user?.id) {
     return res.status(400).json({ error: 'Cannot delete your own account.' });
@@ -976,6 +978,12 @@ app.delete('/api/users/:userId', requireAdmin, userAdminLimiter, (req: any, res)
   // Capture username before deletion for audit details
   const deletedUserInfo = getUserInfo(req.params.userId);
   const deletedUsername = deletedUserInfo?.username || req.params.userId;
+  try {
+    await removeAllGitCredentials(req.params.userId);
+  } catch (err) {
+    console.error('[users] failed to remove Git credentials for deleted user:', err);
+    return res.status(500).json({ error: 'Could not remove this user’s saved Git credentials.' });
+  }
   const ok = deleteUser(req.params.userId);
   if (!ok) return res.status(404).json({ error: 'User not found.' });
   deleteAvatar(req.params.userId); // best-effort avatar cleanup
@@ -3314,11 +3322,11 @@ app.post('/api/projects/:slug/serve/stop', requireProjectAccess('editor'), userW
 // git clone into the workspace
 app.post('/api/projects/:slug/clone', requireProjectAccess('editor'), userWriteLimiter, async (req: any, res) => {
   try {
-    const { url } = req.body || {};
+    const { url, fullHistory } = req.body || {};
     if (!url || !String(url).trim()) {
       return res.status(400).json({ error: 'Git repository URL is required' });
     }
-    const result = await cloneIntoWorkspace(req.params.slug, url, req.user?.id);
+    const result = await cloneIntoWorkspace(req.params.slug, url, req.user?.id, fullHistory === true);
     recordAudit('git-clone', true, req.ip, req.user?.id, { slug: req.params.slug });
     res.status(201).json(result);
   } catch (err: any) {
@@ -3336,9 +3344,39 @@ app.get('/api/projects/:slug/git', requireProjectAccess('viewer'), async (req, r
   }
 });
 
+app.get('/api/projects/:slug/git/credentials', requireProjectAccess('editor'), async (req: any, res) => {
+  try {
+    res.json({ credentials: await listGitCredentials(req.user?.id) });
+  } catch (err: any) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:slug/git/credentials', requireProjectAccess('editor'), userWriteLimiter, async (req: any, res) => {
+  try {
+    const credential = await saveGitCredential(req.user?.id, req.body?.host, req.body?.username, req.body?.password);
+    recordAudit('git-credential-save', true, req.ip, req.user?.id);
+    res.status(201).json({ credential });
+  } catch (err: any) {
+    recordAudit('git-credential-save', false, req.ip, req.user?.id);
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/projects/:slug/git/credentials', requireProjectAccess('editor'), userWriteLimiter, async (req: any, res) => {
+  try {
+    const removed = await removeGitCredential(req.user?.id, req.body?.host);
+    recordAudit('git-credential-delete', true, req.ip, req.user?.id);
+    res.json({ ok: true, removed });
+  } catch (err: any) {
+    recordAudit('git-credential-delete', false, req.ip, req.user?.id);
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
 app.post('/api/projects/:slug/git/push', requireProjectAccess('editor'), userWriteLimiter, async (req: any, res) => {
   try {
-    const result = await pushProjectGit(WORKSPACES_ROOT, req.params.slug, req.body?.path ?? '');
+    const result = await pushProjectGit(WORKSPACES_ROOT, req.params.slug, req.body?.path ?? '', req.user?.id);
     recordAudit('git-push', true, req.ip, req.user?.id, {
       slug: req.params.slug,
       branch: result.branch,
@@ -3347,7 +3385,18 @@ app.post('/api/projects/:slug/git/push', requireProjectAccess('editor'), userWri
     res.json(result);
   } catch (err: any) {
     recordAudit('git-push', false, req.ip, req.user?.id, { slug: req.params.slug });
-    res.status(err.statusCode || 500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+  }
+});
+
+app.post('/api/projects/:slug/git/fetch', requireProjectAccess('editor'), userWriteLimiter, async (req: any, res) => {
+  try {
+    const result = await fetchProjectGit(WORKSPACES_ROOT, req.params.slug, req.body?.path ?? '', req.user?.id);
+    recordAudit('git-fetch', true, req.ip, req.user?.id, { slug: req.params.slug, remote: result.remote });
+    res.json(result);
+  } catch (err: any) {
+    recordAudit('git-fetch', false, req.ip, req.user?.id, { slug: req.params.slug });
+    res.status(err.statusCode || 500).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
   }
 });
 
@@ -3397,7 +3446,7 @@ app.post('/api/projects/:slug/git/commit', requireProjectAccess('editor'), userW
 
 app.post('/api/projects/:slug/git/pull', requireProjectAccess('editor'), userWriteLimiter, async (req: any, res) => {
   try {
-    const result = await pullProjectGit(WORKSPACES_ROOT, req.params.slug, req.body?.path ?? '');
+    const result = await pullProjectGit(WORKSPACES_ROOT, req.params.slug, req.body?.path ?? '', req.user?.id);
     recordAudit('git-pull', true, req.ip, req.user?.id, {
       slug: req.params.slug,
       branch: result.branch,
@@ -3406,7 +3455,7 @@ app.post('/api/projects/:slug/git/pull', requireProjectAccess('editor'), userWri
     res.json(result);
   } catch (err: any) {
     recordAudit('git-pull', false, req.ip, req.user?.id, { slug: req.params.slug });
-    res.status(err.statusCode || 500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
   }
 });
 
@@ -3418,6 +3467,7 @@ app.post('/api/projects/:slug/git/branch', requireProjectAccess('editor'), userW
       req.body?.path ?? '',
       req.body?.branch,
       req.body?.create === true,
+      req.body?.remoteBranch,
     );
     recordAudit(req.body?.create === true ? 'git-branch-create' : 'git-branch-switch', true, req.ip, req.user?.id, {
       slug: req.params.slug,
@@ -3426,7 +3476,7 @@ app.post('/api/projects/:slug/git/branch', requireProjectAccess('editor'), userW
     res.json(result);
   } catch (err: any) {
     recordAudit(req.body?.create === true ? 'git-branch-create' : 'git-branch-switch', false, req.ip, req.user?.id, { slug: req.params.slug });
-    res.status(err.statusCode || 500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
   }
 });
 

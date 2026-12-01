@@ -11,6 +11,7 @@ register(new URL('./ts-ext-resolve.mjs', import.meta.url).href);
 const {
   checkoutProjectGitBranch,
   commitProjectGit,
+  fetchProjectGit,
   isAllowedGitPushRemote,
   isAllowedGitRemote,
   listProjectGitRepositories,
@@ -141,6 +142,17 @@ test('Git commit creates only staged changes with the supplied author identity',
   assert.deepStrictEqual((await listProjectGitRepositories(root, 'git-test'))[0].changes, []);
 });
 
+test('Git commit can use the repository-configured author identity', async () => {
+  const { root, workspace } = createWorkspace();
+  initRepository(workspace);
+  fs.writeFileSync(path.join(workspace, 'tracked.txt'), 'committed without custom identity\n');
+  await stageProjectGitFiles(root, 'git-test', '', ['tracked.txt']);
+
+  await commitProjectGit(root, 'git-test', '', 'use configured identity', '', '');
+
+  assert.strictEqual(git(workspace, 'log', '-1', '--format=%an <%ae>'), 'Madar Test <madar-test@example.invalid>');
+});
+
 test('Git status discovers a repository cloned into a workspace subdirectory', async () => {
   const { root, workspace } = createWorkspace();
   const nested = path.join(workspace, 'repository');
@@ -247,7 +259,7 @@ test('Git clone surfaces a fixed error and never returns raw stderr or output', 
   assert.match(failure, /Git clone failed/);
   assert.match(failure, /CLONE_FAILED/);
   assert.match(body, /gitArgs\(/);
-  assert.match(body, /commandEnvironment\(\)/);
+  assert.match(body, /commandEnvironment\(/);
   assert.match(body, /resolveContainedPath\(/);
   assert.match(body, /fs\.mkdirSync\(target\)/);
   assert.match(body, /isAllowedGitRemote\(/);
@@ -274,7 +286,7 @@ test('Every git spawn uses the shared argument and environment hardening', () =>
     for (const spawn of spawns) {
       const tail = source.slice(spawn.index ?? 0, (spawn.index ?? 0) + 500);
       assert.match(tail, /gitArgs\(/, `${file} spawn is missing gitArgs`);
-      assert.match(tail, /commandEnvironment\(\)/, `${file} spawn is missing commandEnvironment`);
+      assert.match(tail, /commandEnvironment\(/, `${file} spawn is missing commandEnvironment`);
     }
   }
 });
@@ -346,4 +358,39 @@ test('Git can create the first local branch in an empty repository', async () =>
     { branch: 'first-branch' },
   );
   assert.strictEqual((await listProjectGitRepositories(root, 'git-test'))[0].branch, 'first-branch');
+});
+
+test('Git status exposes fetched remote branches without treating remote HEAD as a branch', async () => {
+  const { root, workspace } = createWorkspace();
+  initRepository(workspace);
+  git(workspace, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  const head = git(workspace, 'rev-parse', 'HEAD');
+  git(workspace, 'update-ref', 'refs/remotes/origin/feature/example', head);
+
+  const repo = (await listProjectGitRepositories(root, 'git-test'))[0];
+  assert.deepStrictEqual(repo.remoteBranches, ['origin/feature/example']);
+});
+
+test('Git can create a local tracking branch from a fetched remote branch', async () => {
+  const { root, workspace } = createWorkspace();
+  initRepository(workspace);
+  git(workspace, 'remote', 'add', 'origin', 'https://github.com/org/repo.git');
+  git(workspace, 'update-ref', 'refs/remotes/origin/feature/example', git(workspace, 'rev-parse', 'HEAD'));
+
+  assert.deepStrictEqual(
+    await checkoutProjectGitBranch(root, 'git-test', '', 'feature/example', false, 'origin/feature/example'),
+    { branch: 'feature/example' },
+  );
+  assert.strictEqual(git(workspace, 'config', '--get', 'branch.feature/example.remote'), 'origin');
+  assert.strictEqual(git(workspace, 'config', '--get', 'branch.feature/example.merge'), 'refs/heads/feature/example');
+});
+
+test('Git fetch rejects an unsafe configured remote before contacting it', async () => {
+  const { root, workspace } = createWorkspace();
+  initRepository(workspace);
+  git(workspace, 'remote', 'add', 'origin', 'file:///tmp/not-a-remote');
+  fs.writeFileSync(path.join(workspace, 'tracked.txt'), 'local edit\n');
+
+  await assert.rejects(fetchProjectGit(root, 'git-test', ''), /HTTPS or SSH/i);
+  assert.strictEqual(fs.readFileSync(path.join(workspace, 'tracked.txt'), 'utf8'), 'local edit\n');
 });

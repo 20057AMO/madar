@@ -504,7 +504,7 @@ async function api<T>(path: string, init?: ApiInit): Promise<T> {
       throw new Error('Session expired');
     }
     const err = new Error(data?.error || `Request failed (HTTP ${res.status})`) as ApiError;
-    err.code = data?.error;
+    err.code = data?.code || data?.error;
     if (data?.message && data?.error) err.message = `${data.error}: ${data.message}`;
     err.status = res.status;
     const retryAfter = res.headers.get('Retry-After');
@@ -1502,11 +1502,12 @@ export const startServe = (slug: string, port?: number) =>
   });
 export const stopServe = (slug: string) =>
   api<{ serve: ServeState }>(`/api/projects/${slug}/serve/stop`, { method: 'POST' });
-export const cloneProject = (slug: string, url: string) =>
+export const cloneProject = (slug: string, url: string, fullHistory = false) =>
   api<{ target: string }>(`/api/projects/${slug}/clone`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ url, fullHistory }),
+    signal: AbortSignal.timeout(310_000),
   });
 export interface ProjectGitChange {
   path: string;
@@ -1519,6 +1520,7 @@ export interface ProjectGitRepository {
   path: string;
   branch: string | null;
   branches: string[];
+  remoteBranches: string[];
   upstream: string | null;
   ahead: number;
   behind: number;
@@ -1534,6 +1536,24 @@ export const pushProjectGit = (slug: string, repoPath: string) =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path: repoPath }),
     signal: AbortSignal.timeout(130_000),
+  });
+export interface GitCredentialMeta {
+  host: string;
+  username: string;
+}
+export const getGitCredentials = (slug: string) =>
+  api<{ credentials: GitCredentialMeta[] }>(`/api/projects/${slug}/git/credentials`);
+export const saveGitCredential = (slug: string, host: string, username: string, password: string) =>
+  api<{ credential: GitCredentialMeta }>(`/api/projects/${slug}/git/credentials`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host, username, password }),
+  });
+export const deleteGitCredential = (slug: string, host: string) =>
+  api<{ ok: boolean; removed: boolean }>(`/api/projects/${slug}/git/credentials`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host }),
   });
 const projectGitWrite = <T>(slug: string, action: string, body: Record<string, unknown>, timeout = 30_000) =>
   api<T>(`/api/projects/${slug}/git/${action}`, {
@@ -1564,15 +1584,23 @@ export const pullProjectGit = (slug: string, repoPath: string) =>
     { path: repoPath },
     130_000,
   );
+export const fetchProjectGit = (slug: string, repoPath: string) =>
+  projectGitWrite<{ remote: string }>(
+    slug,
+    'fetch',
+    { path: repoPath },
+    130_000,
+  );
 export const checkoutProjectGitBranch = (
   slug: string,
   repoPath: string,
   branch: string,
   create: boolean,
+  remoteBranch?: string,
 ) => projectGitWrite<{ branch: string }>(
   slug,
   'branch',
-  { path: repoPath, branch, create },
+  { path: repoPath, branch, create, ...(remoteBranch ? { remoteBranch } : {}) },
 );
 export const getProjectStats = (slug: string) =>
   api<{ stats: ProjectStats }>(`/api/projects/${slug}/stats`);
