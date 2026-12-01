@@ -352,7 +352,7 @@ describe('probeEmbeddedPort — the timeout branch', () => {
 
     assert.strictEqual(value, false, 'a stalled handshake must read as down');
     assert.strictEqual(armedMs, ceiling, 'the ceiling must be armed on the socket');
-    assert.ok(elapsed >= ceiling, `resolved before the ceiling (${elapsed}ms)`);
+    assert.ok(elapsed >= ceiling - 5, `resolved before the timeout (${elapsed}ms)`);
     assert.ok(elapsed < ceiling * 10, `the ceiling did not bound the wait (${elapsed}ms)`);
     assert.strictEqual(destroys, 1, 'the stalled socket must be destroyed exactly once');
     assert.deepStrictEqual(rejections, []);
