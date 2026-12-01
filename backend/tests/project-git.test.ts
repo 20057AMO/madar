@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { register } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 register(new URL('./ts-ext-resolve.mjs', import.meta.url).href);
 
@@ -16,6 +17,8 @@ const {
   isAllowedGitRemote,
   listProjectGitRepositories,
   pullProjectGit,
+  projectGitFetchArgs,
+  projectGitFetchConfigArgs,
   pushProjectGit,
   stageProjectGitFiles,
   unstageProjectGitFiles,
@@ -369,6 +372,38 @@ test('Git status exposes fetched remote branches without treating remote HEAD as
 
   const repo = (await listProjectGitRepositories(root, 'git-test'))[0];
   assert.deepStrictEqual(repo.remoteBranches, ['origin/feature/example']);
+});
+
+test('Git fetch includes and tracks remote branches omitted by a shallow clone refspec', () => {
+  const { root } = createWorkspace();
+  const source = path.join(root, 'source');
+  const remote = path.join(root, 'remote.git');
+  const target = path.join(root, 'target');
+  initRepository(source);
+  git(source, 'checkout', '-q', '-b', 'feature/test');
+  fs.writeFileSync(path.join(source, 'feature.txt'), 'feature branch\n');
+  git(source, 'add', 'feature.txt');
+  git(source, 'commit', '-q', '-m', 'feature branch');
+  git(source, 'checkout', '-q', 'main');
+
+  git(root, 'init', '--bare', '-q', remote);
+  git(root, '--git-dir', remote, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  git(source, 'remote', 'add', 'origin', remote);
+  git(source, 'push', '-q', '--all', 'origin');
+  git(root, 'clone', '-q', '--depth', '1', '--branch', 'main', pathToFileURL(remote).href, target);
+  assert.strictEqual(git(target, 'config', '--get', 'remote.origin.fetch'), '+refs/heads/main:refs/remotes/origin/main');
+
+  git(target, ...projectGitFetchConfigArgs('origin'));
+  git(target, ...projectGitFetchArgs('origin'));
+
+  assert.strictEqual(git(target, 'config', '--get', 'remote.origin.fetch'), '+refs/heads/*:refs/remotes/origin/*');
+  assert.deepStrictEqual(
+    git(target, 'for-each-ref', '--format=%(refname:short)', 'refs/remotes').split(/\r?\n/).sort(),
+    ['origin/feature/test', 'origin/main'],
+  );
+  git(target, 'checkout', '-q', '--track', '-b', 'feature/test', 'origin/feature/test');
+  assert.strictEqual(git(target, 'config', '--get', 'branch.feature/test.remote'), 'origin');
+  assert.strictEqual(git(target, 'config', '--get', 'branch.feature/test.merge'), 'refs/heads/feature/test');
 });
 
 test('Git can create a local tracking branch from a fetched remote branch', async () => {

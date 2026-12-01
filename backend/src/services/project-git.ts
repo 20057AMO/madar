@@ -96,6 +96,24 @@ export function gitArgs(args: string[]): string[] {
   return [...GIT_CONFIG_ARGS, ...args];
 }
 
+export function projectGitFetchConfigArgs(remoteName: string): string[] {
+  return [
+    'config', '--replace-all',
+    `remote.${remoteName}.fetch`,
+    `+refs/heads/*:refs/remotes/${remoteName}/*`,
+  ];
+}
+
+export function projectGitFetchArgs(remoteName: string): string[] {
+  return [
+    '-c', 'core.sshCommand=ssh -F /dev/null',
+    '-c', 'credential.helper=',
+    'fetch', '--prune', '--no-recurse-submodules', '--',
+    remoteName,
+    `+refs/heads/*:refs/remotes/${remoteName}/*`,
+  ];
+}
+
 function runGit(
   cwd: string,
   args: string[],
@@ -658,11 +676,16 @@ export async function fetchProjectGit(
   }
   const remoteUrl = await validatedRemoteUrl(dir, remoteName, false, 'Fetch');
   const credential = await getGitCredentialForRemote(userId, remoteUrl);
-  const result = await runGit(dir, [
-    '-c', 'core.sshCommand=ssh -F /dev/null',
-    '-c', 'credential.helper=',
-    'fetch', '--prune', '--no-recurse-submodules', '--', remoteName,
-  ], { maxBytes: 16 * 1024, timeoutMs: REMOTE_TIMEOUT_MS, credential, remoteUrl });
+  const configResult = await runGit(dir, projectGitFetchConfigArgs(remoteName));
+  if (configResult.code !== 0 || configResult.timedOut) {
+    throw new ProjectGitError(500, 'Unable to configure remote branch fetching', 'GIT_REMOTE_OPERATION_FAILED');
+  }
+  const result = await runGit(dir, projectGitFetchArgs(remoteName), {
+    maxBytes: 16 * 1024,
+    timeoutMs: REMOTE_TIMEOUT_MS,
+    credential,
+    remoteUrl,
+  });
   if (result.timedOut) throw new ProjectGitError(504, 'Git fetch timed out', 'GIT_TIMEOUT');
   if (result.code !== 0) {
     throw new ProjectGitError(502, 'Git fetch failed. Check the saved credentials and remote access.', 'GIT_REMOTE_OPERATION_FAILED');
