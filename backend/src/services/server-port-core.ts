@@ -11,6 +11,17 @@
  */
 
 export const DEFAULT_SERVER_PORT = 3000;
+export const DEFAULT_DASHBOARD_HOST_PORT = 3000;
+
+/** Resolve the host-side dashboard publish port; zero and privileged ports are invalid. */
+export function resolveDashboardHostPort(value: string | undefined): number {
+  if (typeof value !== 'string') return DEFAULT_DASHBOARD_HOST_PORT;
+  const text = value.trim();
+  if (!/^\d+$/.test(text)) return DEFAULT_DASHBOARD_HOST_PORT;
+  const port = Number(text);
+  if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) return DEFAULT_DASHBOARD_HOST_PORT;
+  return port;
+}
 
 /**
  * Resolve the configured listening port. Blank/missing falls back to 3000;

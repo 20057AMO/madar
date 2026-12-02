@@ -12,6 +12,9 @@ services:
         max-file: "5"
     environment:
       PORT: 3000
+      # Host-side published dashboard port; the app always listens on 3000
+      # inside the container.
+      WSD_PORT: ${WSD_PORT:-3000}
       HOST: 0.0.0.0
       WSD_PROJECTS_DIR: /workspaces
       # OPTIONAL host-side absolute path of ./workspaces, used as the bind source
@@ -95,7 +98,7 @@ services:
       # WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0 ONLY on a trusted LAN or behind TLS
       # in front of both ports; the in-container listener stays 0.0.0.0 so
       # Docker's host-side mapping works.
-      - "${WSD_EMBEDDED_PUBLISH_HOST:-127.0.0.1}:3000:3000"
+      - "${WSD_EMBEDDED_PUBLISH_HOST:-127.0.0.1}:${WSD_PORT:-3000}:3000"
       # Embedded surfaces: ONLY the authenticated Madar proxy is published. The
       # raw 8100 (code-server) and 4096 (opencode) publishes are REMOVED — they
       # served unauthenticated root code execution to every container on the

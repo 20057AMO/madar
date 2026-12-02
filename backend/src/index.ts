@@ -82,7 +82,7 @@ import { signEmbedToken, verifyEmbedToken, EMBED_TOKEN_TTL_SEC } from './service
 import { probeEmbeddedPort } from './services/embedded-status-probe';
 import { getWorkspaceMount, publicMountInfo, startWorkspaceMountAudit, type WorkspaceMountInfo } from './services/workspaces-mount';
 import { detectIp } from './services/server-info';
-import { resolveServerPort, boundServerPort } from './services/server-port-core';
+import { resolveDashboardHostPort, resolveServerPort, boundServerPort } from './services/server-port-core';
 import { getChatConfig, updateChatConfig, listModels, type ChatConfig } from './services/chat-config';
 import {
   listProviders,
@@ -1112,6 +1112,8 @@ app.get('/api/server/info', async (_req, res) => {
     lanIp: ips.lanIp,
     tailscaleIp: ips.tailscaleIp,
     basePort: boundPort,
+    dashboardHostPort: resolveDashboardHostPort(process.env.WSD_PORT),
+    embeddedProxyPort: EMBED_PROXY_PORT,
     hostCpu: host.cpu,
     hostMemBytes: host.memBytes,
     uptime: Math.floor(process.uptime()),

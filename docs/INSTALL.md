@@ -7,7 +7,7 @@
 - Docker Engine 24+ أو Docker Desktop (بمحرك WSL2 على ويندوز) مع `compose` plugin
 - أدوات سطر الأوامر: `git` و`docker` و`curl` و`awk` و`grep` و`cut` و`tr`
 - systemd حقيقي كعملية رقم 1 لتثبيت وحدة الإقلاع؛ على WSL2 فعّل systemd أو مرّر `--no-systemd` لتشغيل Madar الآن دون وحدة إقلاع
-- منافذ حرة: `3000` للوحة التحكم، و`4097` افتراضيًا للوكيل المصادَق الخاص بـVS Code وOpenCode (أو قيمة `WSD_EMBED_PROXY_PORT` من `.env`). لم تعد `8100`/`4096` منشورة. يربط `docker-compose.yml` المنفذين على `127.0.0.1` افتراضيًا؛ اضبط `WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0` فقط لشبكة محلية موثوقة أو خلف TLS أمام المنفذين. في الإنتاج يبقى الربط على `127.0.0.1` ويكون nginx وحده المستمع العام على `80`/`443`/`4097` ([الأمان في النشر](#الأمان-في-النشر--security-in-production-deployment))
+- منافذ حرة: `WSD_PORT` للوحة التحكم (افتراضي `3000` ويمكن تغييره من دليل الإعدادات)، و`4097` افتراضيًا للوكيل المصادَق الخاص بـVS Code وOpenCode (أو قيمة `WSD_EMBED_PROXY_PORT` من `.env`). لم تعد `8100`/`4096` منشورة. يربط `docker-compose.yml` المنفذين على `127.0.0.1` افتراضيًا؛ اضبط `WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0` فقط لشبكة محلية موثوقة أو خلف TLS أمام المنفذين. في الإنتاج يبقى الربط على `127.0.0.1` ويكون nginx وحده المستمع العام على `80`/`443`/`4097` ([الأمان في النشر](#الأمان-في-النشر--security-in-production-deployment))
 - مفتاح Ollama Cloud مجاني من https://ollama.com/settings/keys — *اختياري*، يمكن أيضًا استخدام Ollama محلي أو أي مزوّد آخر من واجهة التطبيق
 - مفتاح OpenCode Zen مجاني من https://opencode.ai/auth (دخول GitHub، **بدون بطاقة ائتمان**) — *اختياري*، لنماذج Zen المجانية
 
@@ -20,7 +20,7 @@ git clone https://github.com/20057AMO/madar.git madar && cd madar
 bash scripts/install.sh
 ```
 
-السكربت هو الطريق الموصى به على Linux وWSL2 مع Docker Engine 24+ و`compose` v2. يتحقق من `git` و`docker` و`docker compose` و`curl` و`awk` و`grep` و`cut` و`tr`، ومن حرية المنفذين `3000` وقيمة `WSD_EMBED_PROXY_PORT` الفعّالية من `.env` (الافتراضي `4097`) باستخدام `ss` أو `lsof`؛ وينبهك بوضوح إن لم يتوفرا. إذا كانت حاويات Madar تعمل بالفعل يتخطى فحص المنافذ ويخبرك بذلك صراحة. لا يحتاج جهازك Node.js: كل البناء يحدث داخل Docker.
+السكربت هو الطريق الموصى به على Linux وWSL2 مع Docker Engine 24+ و`compose` v2. يتحقق من `git` و`docker` و`docker compose` و`curl` و`awk` و`grep` و`cut` و`tr`، ومن حرية منفذ `WSD_PORT` الفعّال من `.env` (الافتراضي `3000`) ومنفذ `WSD_EMBED_PROXY_PORT` (الافتراضي `4097`) باستخدام `ss` أو `lsof`؛ وينبهك بوضوح إن لم يتوفرا. إذا كانت حاويات Madar تعمل بالفعل يتخطى فحص المنافذ ويخبرك بذلك صراحة. لا يحتاج جهازك Node.js: كل البناء يحدث داخل Docker.
 
 الخيارات:
 
@@ -41,7 +41,7 @@ bash scripts/install.sh
 - يثبّت وحدة الإقلاع فقط إن كان systemd هو العملية رقم 1 فعليًا (`/run/systemd/system`)؛ وإلا يحذّر بالعربية ويتخطى تركيب الوحدة دون إكمال تثبيت ناقص. على WSL2 فعّل systemd أو مرّر `--no-systemd`.
 - يُسمح بتثبيت Madar واحد فقط على كل مضيف: قبل أي Compose يرفض السكربت وحدة `madar.service` موجودة بـ `WorkingDirectory` مفقود أو مختلف عن مسار التثبيت الحالي.
 - ينشئ `.env` من `.env.example` مرة واحدة فقط بصلاحيات مقيّدة (`umask 077`) إن لم يكن موجودًا، ويشترط أن يكون ملفًا عاديًا لا مجلدًا. لا يعيد كتابته، لا يطبع محتواه، ولا يضبط `JWT_SECRET`.
-- ينفّذ `docker compose up -d --build`، ثم ينتظر استجابة `{"status":"ok"}` من `http://localhost:3000/api/health` حتى 120 ثانية، مع ضبط مهلة `curl` على الوقت المتبقي من الحد الأقصى قبل كل محاولة. عند الفشل يطبع أمر `docker compose logs --tail=100 app`.
+- ينفّذ `docker compose up -d --build`، ثم ينتظر استجابة `{"status":"ok"}` من `http://localhost:<WSD_PORT>/api/health` (الافتراضي `3000`) حتى 120 ثانية، مع ضبط مهلة `curl` على الوقت المتبقي من الحد الأقصى قبل كل محاولة. عند الفشل يطبع أمر `docker compose logs --tail=100 app`.
 - يثبّت `packaging/systemd/madar.service` بعد استبدال `@MADAR_DIR@` حرفيًا بمسار التثبيت المطلق. بصلاحيات root يثبّت الوحدة بالصلاحية `0644` ويفعّلها مباشرة؛ وإلا يطبع أمر `sudo install … && sudo systemctl daemon-reload && sudo systemctl enable --now madar.service` جاهزًا للتنفيذ. الوحدة لا تحتوي `Restart=`, وتعمل بصلاحيات root مع `NoNewPrivileges=true`؛ لذا يجب أن تكون نسخة Madar مملوكة لـ root ومحمية من تعديل المستخدمين العاديين، بلا ملفات env أو أسرار داخلها. إعادة تشغيل الوحدة تعيد `docker compose up -d` فقط؛ تحديث الكود يتم بإعادة تشغيل سكربت التثبيت.
 
 لإلغاء التثبيت:
@@ -53,7 +53,7 @@ bash scripts/uninstall.sh --remove-data # docker compose down -v بعد تأكي
 
 ينفّذ uninstall `docker compose down` (أو `down -v` بعد التأكيد) ثم يحاول إيقاف الوحدة وتعطيلها وإزالتها بأفضل جهد. مع `--remove-data` يطلب كتابة `yes` صراحة في أعلى السكربت قبل أي فحص systemd أو Compose أو حذف؛ وإن لم تتم الموافقة أو كانت غير تفاعلية، يلغي فورًا؛ لم يُحذف أي شيء، ولا تلمس الوحدة. عند النجاح يحذف `docker compose down -v` volumes `wsd-data` و`code-server-*` نهائيًا. لا يحذف السكربت مجلد `workspaces/` ولا نسخة المشروع أبدًا، ويطبع مسار مساحة العمل عند الانتهاء. الوحدة تُحذف فقط إن كان `WorkingDirectory` الخاص بها مساويًا لمسار التثبيت المطلوب؛ وإن كانت تشير إلى تثبيت آخر يرفض السكربت الإلغاء حمايةً للتثبيت الآخر.
 
-> سكربت التثبيت أعلاه يثبّت التركيب الأساسي المحلي/الداخلي: `docker-compose.yml` يربط `3000` و`4097` على `127.0.0.1` افتراضيًا، والسكربت لا يفعّل `WSD_TRUSTED_PROXIES` ولا يفتح المنافذ الخام `8100`/`4096`. لا تستخدم هذا التركيب كخطة إنتاج. للنشر خارج جهازك اتبع [الأمان في النشر](#الأمان-في-النشر--security-in-production-deployment): نسخة تطبيق واحدة، nginx/TLS أمام المنفذين، وربط التطبيق على `127.0.0.1` عبر `docker-compose.prod-tls.yml`.
+> سكربت التثبيت أعلاه يثبّت التركيب الأساسي المحلي/الداخلي: `docker-compose.yml` يربط `WSD_PORT` (افتراضي `3000`) و`4097` على `127.0.0.1`، والسكربت لا يفعّل `WSD_TRUSTED_PROXIES` ولا يفتح المنافذ الخام `8100`/`4096`. لا تستخدم هذا التركيب كخطة إنتاج. للنشر خارج جهازك اتبع [الأمان في النشر](#الأمان-في-النشر--security-in-production-deployment): نسخة تطبيق واحدة، nginx/TLS أمام المنفذين، وربط التطبيق على `127.0.0.1` عبر `docker-compose.prod-tls.yml`.
 
 ## التثبيت اليدوي — Manual
 
@@ -73,6 +73,7 @@ nano .env   # أو أي محرر
 
 | المتغير | مطلوب؟ | الوصف |
 | --- | --- | --- |
+| `WSD_PORT` | اختياري | منفذ المضيف المنشور للوحة وواجهة API (افتراضي `3000`؛ النطاق `1024–65535` ويجب ألا يساوي منفذ وكيل الأسطح المدمجة). يظل منفذ التطبيق داخل الحاوية `3000`. غيّره من الإعدادات لنسخ سطر `.env` وأوامر إعادة إنشاء الخدمة؛ لا يطبّق التطبيق ربط Docker بنفسه. مع TLS حدّث `proxy_pass` في nginx إلى `127.0.0.1:<WSD_PORT>` ثم نفّذ `sudo nginx -t && sudo systemctl reload nginx` |
 | `JWT_SECRET` | اختياري | سر توقيع رموز تسجيل الدخول. **اتركه فارغًا**: يولّد التطبيق سرًا عشوائيًا عند أول تشغيل ويحفظه في `data/jwt.secret` داخل volume البيانات (0600) — الجلسات غير قابلة للتزوير وتصمد أمام إعادة التشغيل، ولا يوجد أي سر افتراضي منشور. ولّد قيمة بنفسك فقط للتحكم/التدوير:<br>`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`<br>القيمة الفارغة أو المعروفة أو الأقصر من 32 حرفًا تُرفض (ولا تُصلَح). تغييرها لاحقًا يُنهي كل الجلسات الحالية |
 | `WSD_SETUP_TOKEN` | اختياري | رمز إنشاء الحساب الأول. إن لم تضبطه، يولّد التطبيق رمزًا عشوائيًا ويطبعه في `docker compose logs app`؛ يُحفظ تجزيؤه SHA-256 في `data/setup.token.sha256` (0600) ويُحذف بعد نجاح الإعداد. لا توجد قفزة loopback تتجاوز الرمز |
 | `WSD_TRUSTED_PROXIES` | اختياري | عناوين IP أو CIDRs أو الأسماء `loopback`/`linklocal`/`uniquelocal` المسموح لها بتعيين `X-Forwarded-For`. استخدمه فقط خلف وكيل عكسي تتحكم به؛ `/0` يُتجاهَل. ويُساوي `WSD_TRUST_PROXY=1` القيم `loopback,uniquelocal` توافقًا مع الإعداد القديم |
@@ -81,7 +82,7 @@ nano .env   # أو أي محرر
 | `OLLAMA_API_KEY` | اختياري | مفتاح Ollama Cloud فقط. بدونها يعمل Ollama المحلي أو أي مزوّد آخر |
 | `OPENCODE_API_KEY` | اختياري | لتمكين صفحة OpenCode/Zen |
 | `WSD_CHAT_MODEL` | اختياري | النموذج الافتراضي للدردشة (افتراضي `qwen3:30b`) |
-| `WSD_EMBEDDED_PUBLISH_HOST` | اختياري | واجهة نشر اللوحة **ووكيل الأسطح المدمجة** في التركيب الأساسي (افتراضي `127.0.0.1`). اضبطها `0.0.0.0` فقط لشبكة محلية موثوقة أو خلف TLS أمام المنفذين، ولا تجمعها مع ثقة وكيل غير محمي. الصفحتان لم تعودا تُنشران خامّتين: `code-server` و`opencode` مربوطان على `127.0.0.1` داخل حاوية التطبيق (بلا عنوان على أي شبكة Docker، فلا تصلهما أي حاوية مشروع)، والوصول عبر الوكيل المصادَق على `WSD_EMBED_PROXY_PORT`. في الإنتاج لا تضبط هذا المتغير يدويًا: `docker-compose.prod-tls.yml` يربط المنفذين `3000` و`4097` على `127.0.0.1`، وnginx وحده المستمع العام ([الأمان في النشر](#الأمان-في-النشر--security-in-production-deployment)) |
+| `WSD_EMBEDDED_PUBLISH_HOST` | اختياري | واجهة نشر اللوحة **ووكيل الأسطح المدمجة** في التركيب الأساسي (افتراضي `127.0.0.1`). اضبطها `0.0.0.0` فقط لشبكة محلية موثوقة أو خلف TLS أمام المنفذين، ولا تجمعها مع ثقة وكيل غير محمي. الصفحتان لم تعودا تُنشران خامّتين: `code-server` و`opencode` مربوطان على `127.0.0.1` داخل حاوية التطبيق (بلا عنوان على أي شبكة Docker، فلا تصلهما أي حاوية مشروع)، والوصول عبر الوكيل المصادَق على `WSD_EMBED_PROXY_PORT`. في الإنتاج لا تضبط هذا المتغير يدويًا: `docker-compose.prod-tls.yml` يربط منفذ اللوحة المضيف المحدد بـ`WSD_PORT` (الافتراضي `3000`) ومنفذ الوكيل `4097` على `127.0.0.1`، وnginx وحده المستمع العام ([الأمان في النشر](#الأمان-في-النشر--security-in-production-deployment)) |
 | `WSD_EMBED_PROXY_PORT` | اختياري | منفذ وكيل الأسطح المدمجة المصادَق (افتراضي `4097`). هو **الطريق الوحيد** إلى VS Code وOpenCode، ويتطلّب جلسة Madar برتبة محرّر فأعلى |
 | `OLLAMA_LOCAL_HOST` | اختياري | عنوان Ollama المحلي (افتراضي `http://host.docker.internal:11434`) |
 | `WSD_OPENCODE_PORT` | اختياري | منفذ opencode **داخل** الحاوية (افتراضي `4096`) — مربوط على loopback وغير منشور؛ لا تفتحه يدويًا |
@@ -104,7 +105,7 @@ docker compose up -d --build
 
 افتح اللوحة:
 
-- اللوحة: `http://localhost:3000`
+- اللوحة: `http://localhost:<WSD_PORT>` (الافتراضي `3000`)
 
 في أول زيارة ستظهر شاشة **إنشاء الحساب** (اسم مستخدم + كلمة مرور + رمز الإعداد). الرمز هو `WSD_SETUP_TOKEN` أو الرمز العشوائي المطبوع في `docker compose logs app`؛ يُرسل في الحقل `setupToken` أو الترويسة `x-setup-token`. بعد نجاح الإعداد تُحذف تجزئة الرمز وتُرجع المحاولات اللاحقة `409`، وتُنشأ الحسابات الإضافية من صفحة **الفريق** بواسطة مدير. كلمة مرور كل حساب هي التي تحمي إدارة المزوّدين والعمليات الحساسة لذلك الحساب (مع تأكيد الهوية عند كل عملية حساسة).
 
@@ -135,19 +136,19 @@ Madar **نسخة تطبيق واحدة فقط** في الإنتاج — بلا r
 ```text
 public                 nginx (host)                     app container (loopback only)
 :80    ── ACME challenge، ثم redirect إلى HTTPS
-:443   ──►  127.0.0.1:3000   (اللوحة + API)
+:443   ──►  127.0.0.1:<WSD_PORT>   (اللوحة + API؛ الافتراضي 3000)
 :4097  ──►  127.0.0.1:4097   (الوكيل المصادَق للأسطح المدمجة)
                                    ├─► 127.0.0.1:8080  code-server --auth none
                                    └─► 127.0.0.1:4096  opencode web
 ```
 
-- **`3000`** هو السطح المصادَق: اللوحة والـ API، ورمز الجلسة (JWT) في `localStorage` يُرسل مع كل طلب.
+- **`WSD_PORT`** هو منفذ المضيف للسطح المصادَق: اللوحة والـ API (افتراضي `3000`؛ داخل الحاوية يظل `PORT=3000`)، ورمز الجلسة (JWT) في `localStorage` يُرسل مع كل طلب.
 - **`4097`** هو **الطريق الوحيد** إلى سطحَي تنفيذ الكود: `code-server --auth none` و `opencode web` بلا كلمة مرور، يعملان كـ root داخل حاوية تحمل `/var/run/docker.sock`.
 - `8100`/`4096` **لم يعودا منشورَين إطلاقًا** (مربوطان على `127.0.0.1` داخل حاوية التطبيق، بلا عنوان على أي شبكة Docker). لا تفتحهما يدويًا.
 
 ### لماذا هذا التركيب — Audit evidence
 
-- **HIGH**: `docker-compose.yml` الأساسي ينشر `3000` و`4097` على `127.0.0.1`. لا تضبط `WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0` إلا خلف TLS/عكس موثوق. مع ثقة وكيل على تركيب غير محمي يستطيع أي عميل على الشبكة تزوير `X-Forwarded-For` لتجاوز محدّدات المصادقة/الفتح/2FA. لذلك `WSD_TRUSTED_PROXIES=loopback,uniquelocal` **فقط** في `docker-compose.prod-tls.yml`، وبعد أن يصبح nginx المستمع العام الوحيد. لا تضبط `WSD_TRUSTED_PROXIES` أو `WSD_TRUST_PROXY` في `.env` للتركيب الأساسي؛ المتغير الثاني اسم مهمل للتوافق مع الإصدارات القديمة.
+- **HIGH**: `docker-compose.yml` الأساسي ينشر منفذ اللوحة المضيف (`WSD_PORT`، افتراضي `3000`) و`4097` على `127.0.0.1`. لا تضبط `WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0` إلا خلف TLS/عكس موثوق. مع ثقة وكيل على تركيب غير محمي يستطيع أي عميل على الشبكة تزوير `X-Forwarded-For` لتجاوز محدّدات المصادقة/الفتح/2FA. لذلك `WSD_TRUSTED_PROXIES=loopback,uniquelocal` **فقط** في `docker-compose.prod-tls.yml`، وبعد أن يصبح nginx المستمع العام الوحيد. لا تضبط `WSD_TRUSTED_PROXIES` أو `WSD_TRUST_PROXY` في `.env` للتركيب الأساسي؛ المتغير الثاني اسم مهمل للتوافق مع الإصدارات القديمة.
 - **MEDIUM**: كوكي `madar_embed` يحصل على `Secure` فقط عندما يرى TLS على سطح `:4097`. القاعدة في `embedCookieSecure()` (`backend/src/services/embed-core.ts`): يُضاف `Secure` عندما تكون الوصلة TLS، أو عندما يسمّي `WSD_TRUSTED_PROXIES` الوكيل الموثوق **و**وصل بـ `X-Forwarded-Proto: https`. لا يُجعل غير مشروط لأن المتصفح **يُسقط بصمت** كوكي `Secure` وصل عبر `http://`، فيفشل VS Code و opencode لكل مستخدم بلا رسالة خطأ. والعكس: `X-Forwarded-Proto` لا يُقرأ بدون ثقة وكيل صريحة، فلا يستطيع عميل تحصين الكوكي أو تعطيله بترويسة مزوّرة.
 - **LOW/INFO**: JWT يسافر في سلسلة استعلام مقابس WebSocket (`?token=`). لذلك سجلات وصول nginx يجب أن تستخدم `$uri` **وليس** `$request_uri`، وإلا كُتب الرمز في ملف السجل. صيغة `$uri` تحمي **سجل الوصول فقط**؛ أما `error.log` الافتراضي فقد يسجّل سطر الطلب مع `?token=` عند أخطاء upstream، فخفّفه بـ `error_log /var/log/nginx/error.log crit;` (أو ما يعادله) وأبقِ قراءة السجلات مقيَّدة (التفاصيل في [استكشاف الأخطاء](#استكشاف-الأخطاء)).
 
@@ -191,17 +192,17 @@ docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --remo
 bash scripts/check-prod-binding.sh
 bash scripts/check-prod-binding.sh --check-running   # يفحص أيضًا الحاوية الشغّالة wsd-pro
 
-# 7) جدار النار: اسمح بالمضيف بـ 80 و443 و4097 فقط، ولا تسمح بـ 3000 مباشرة
+# 7) جدار النار: اسمح بالمضيف بـ 80 و443 و4097 فقط، ولا تسمح بمنفذ WSD_PORT مباشرة
 ```
 
-`docker-compose.prod-tls.yml` يربط `3000` و`4097` على `127.0.0.1`، ويضبط `WSD_TRUSTED_PROXIES=loopback,uniquelocal` و`WSD_EMBED_PROXY_PORT=4097` و`WSD_EMBEDDED_PUBLISH_HOST=127.0.0.1`، ويضيف `restart: unless-stopped` وحدًّا لحجم سجل الحاوية وفحص صحة. حارسة الربط `scripts/check-prod-binding.sh` تقرأ التركيب الفعّال (`docker compose config`) وتتحقق أن المنفذين مرتبطان على `127.0.0.1` وأن `WSD_TRUSTED_PROXIES` مضبوط بقيمة غير فارغة ولا ينتهي بـ `/0`؛ أي انحراف يُخرجها بـ exit 1 مع سطر يوضّح السبب. الوارد `WSD_TRUST_PROXY=1|true` مقبول من الحارسة للتوافق مع الإصدارات القديمة فقط حين لا يوجد `WSD_TRUSTED_PROXIES`، مع سطر تنبيه بالإهمال.
+`docker-compose.prod-tls.yml` يربط منفذ اللوحة المضيف المحدد بـ`WSD_PORT` (افتراضي `3000`) ومنفذ `4097` على `127.0.0.1`، ويضبط `WSD_TRUSTED_PROXIES=loopback,uniquelocal` و`WSD_EMBED_PROXY_PORT=4097` و`WSD_EMBEDDED_PUBLISH_HOST=127.0.0.1`، ويضيف `restart: unless-stopped` وحدًّا لحجم سجل الحاوية وفحص صحة. حارسة الربط `scripts/check-prod-binding.sh` تقرأ التركيب الفعّال (`docker compose config`) وتتحقق أن المنفذين مرتبطان على `127.0.0.1` وأن `WSD_TRUSTED_PROXIES` مضبوط بقيمة غير فارغة ولا ينتهي بـ `/0`؛ أي انحراف يُخرجها بـ exit 1 مع سطر يوضّح السبب. الوارد `WSD_TRUST_PROXY=1|true` مقبول من الحارسة للتوافق مع الإصدارات القديمة فقط حين لا يوجد `WSD_TRUSTED_PROXIES`، مع سطر تنبيه بالإهمال.
 
 ### عقد إعداد nginx المطلوب
 
 إعداد `deploy/nginx/madar.conf` (الذي تُثبّته في الخطوة 2) يجب أن يحقق ما يلي:
 
 - `:80` يقدّم تحدي ACME تحت `/.well-known/acme-challenge/` ثم يعيد التوجيه إلى HTTPS؛ لا يمرّر حركة التطبيق على HTTP صريح.
-- `:443` يوكّل إلى `127.0.0.1:3000`؛ `:4097` على نفس المضيف يوكّل إلى `127.0.0.1:4097`. كوكي `madar_embed` مقيَّد بالمضيف (لا يميّز المنافذ)، و opencode يقدّم مسارات مطلقة (`/assets/...`) لذلك يُستخدم **منفذ TLS ثانٍ** وليس بادئة مسار.
+- `:443` يوكّل إلى `127.0.0.1:<WSD_PORT>` (الافتراضي `3000`)؛ `:4097` على نفس المضيف يوكّل إلى `127.0.0.1:4097`. كوكي `madar_embed` مقيَّد بالمضيف (لا يميّز المنافذ)، و opencode يقدّم مسارات مطلقة (`/assets/...`) لذلك يُستخدم **منفذ TLS ثانٍ** وليس بادئة مسار.
 - ترويسات WebSocket (`Upgrade`/`Connection`) و`proxy_http_version 1.1` و`proxy_read_timeout` طويلة لمقابس IDE وopencode والطرفية والشات؛ بلا ترقية تنتهي الجلسة عند أول إطار.
 - `proxy_set_header X-Forwarded-Proto https` قيمة ثابتة (لا `$scheme`) في كلا المستمعين `:443` و`:4097`، لأنهما TLS فقط؛ يثبّت المثبّت القيمة الثابتة (`deploy/nginx/madar.conf:45,74`) حتى يرى `embedCookieSecure()` HTTPS ويُصدر كوكي `madar_embed` بـ `Secure`.
 - `client_max_body_size 256m` — حد استيراد لقطة المشروع نفسه 200 ميغابايت (`backend/src/index.ts`)، و`256m` يترك هامشًا لبيانات multipart وترويسات الرفع؛ وأي قيمة أقل من حجم اللقطة تُرجع 413. مرفقات شات الفريق محدّدة بـ 10 ميغابايت (`chat-team-core.ts`)، ومرفقات شات المشروع بـ 4 ميغابايت و5 ملفات (`ws-chat.ts`).
@@ -247,9 +248,9 @@ bash scripts/check-prod-binding.sh --check-running   # يفحص أيضًا ال�
 | Copilot يظهر من جديد أو يتضخم حجم صورة المحرر | `dpkg -i` (تحديث المكوّنات أو إعادة التطبيق عند الإقلاع) يستعيد `/usr/lib/code-server` الأصلي. أُغلقت هذه الثغرة: كل مسارات `dpkg` تشغّل `ide-hardening.sh apply && verify`، والإقلاع يشغّل `verify` أيضًا. تحقّق بـ `docker exec wsd-pro /usr/local/share/madar/ide-hardening.sh verify` — يجب أن ينتهي بـ `exit 0`، وأن يكون `@github` أصغر من 2 ميغابايت |
 | opencode لا يعمل | افتح `/#/opencode` من اللوحة (عبر الوكيل المصادَق على `4097`) وافحص `docker compose logs app`؛ أضف `OPENCODE_API_KEY` إن لم يكن مضبوطًا |
 | الدردشة تخطئ | افتح **Providers** واضغط فحص الاتصال للمزوّد — الرسالة تميز بين خطأ مفتاح وحصة ومنفذ |
-| إنتاج: اللوحة تُفتح على `http://host:3000` مباشرة | تركيب الإنتاج لم يُطبَّق. شغّل `docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --remove-orphans` ثم `bash scripts/check-prod-binding.sh` (يجب exit 0)، وافتح اللوحة عبر `https://<DOMAIN>` فقط |
+| إنتاج: اللوحة تُفتح على `http://host:<WSD_PORT>` مباشرة | تركيب الإنتاج لم يُطبَّق. شغّل `docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --remove-orphans` ثم `bash scripts/check-prod-binding.sh` (يجب exit 0)، وافتح اللوحة عبر `https://<DOMAIN>` فقط |
 | إنتاج: iframe لـ VS Code/opencode ميت والكوكي بلا `Secure` | nginx لم يمرّر `X-Forwarded-Proto: https` أو `WSD_TRUSTED_PROXIES` لم يُضبط في التراكب الإنتاجي. تحقق أن `sudo nginx -t` سليم، وأن `docker-compose.prod-tls.yml` مطبَّق، وأعد فتح الصفحة؛ الكوكي القديم بلا `Secure` لا يُحصَّن بأثر رجعي — سجّل دخولًا جديدًا |
-| إنتاج: 429 عشوائية على تسجيل الدخول/الفتح/2FA | ثقة وكيل مفعّلة أمام وكيل غير موثوق، فيرى المحدّد عنوان الوكيل بدل العميل. تأكد أن nginx هو المستمع العام الوحيد وأن `:3000`/`:4097` مرتبطان على `127.0.0.1` (`check-prod-binding.sh`)، وأن `WSD_TRUSTED_PROXIES` يسمّي nginx/hops المقبولة فقط |
+| إنتاج: 429 عشوائية على تسجيل الدخول/الفتح/2FA | ثقة وكيل مفعّلة أمام وكيل غير موثوق، فيرى المحدّد عنوان الوكيل بدل العميل. تأكد أن nginx هو المستمع العام الوحيد وأن `WSD_PORT`/`:4097` مرتبطان على `127.0.0.1` (`check-prod-binding.sh`)، وأن `WSD_TRUSTED_PROXIES` يسمّي nginx/hops المقبولة فقط |
 | استيراد لقطة project يرجع 413 | رفع nginx (`client_max_body_size`) أقل من 256m. اضبطه إلى `256m` كما في `deploy/nginx/madar.conf`؛ حد استيراد التطبيق نفسه 200 ميغابايت، و`256m` يترك هامشًا لبيانات multipart وترويسات الرفع |
 | JWT يظهر في سجل nginx | تحقّق أن `log_format` في `/etc/nginx/conf.d/madar.conf` يستخدم `$uri` (لا `$request_uri`) كما في `deploy/nginx/madar.conf:6`؛ إن ظهر رمز في السجل فأعد `sudo nginx -t && sudo systemctl reload nginx` ثم طهّر السجل القديم. **ملاحظة LOW:** صيغة `$uri` تحمي **سجل الوصول فقط**؛ أما `error.log` الافتراضي فقد يدوّن سطر الطلب كاملًا بما فيه `?token=<JWT>` عند أخطاء الـ upstream أو إعادة تشغيل التطبيق. التخفيف: اضبط صريحًا `error_log /var/log/nginx/error.log crit;` (أو ما يعادله)، وتجنّب شحن `error.log` كاملًا إلى أنظمة خارجية، وأبقِ الوصول لقراءة السجلات مقيَّدًا |
 | تجديد الشهادة يفشل أو انتهت الشهادة | تحقق من `sudo systemctl status certbot-renew.timer` وسجلات systemd المتعلقة بـ certbot (`sudo journalctl -u 'certbot*' -n 100`)، وأن `/var/www/certbot` قابل للكتابة وأن المنفذ `80` مفتوح لتحدي ACME. أعد `sudo env MADAR_DOMAIN=<DOMAIN> MADAR_EMAIL=<EMAIL> MADAR_WEBROOT=/var/www/certbot MADAR_NGINX_CONF=/etc/nginx/conf.d/madar.conf bash deploy/certbot/obtain.sh` عند الحاجة (استبدل العنصرين النائبين `<DOMAIN>` و`<EMAIL>` بقيمك الحقيقية؛ السكربت يفرض root)، وتذكّر أن وحدة التجديد تستدعي `renew.sh` عبر `/bin/sh` لا تنفيذًا مباشرًا |

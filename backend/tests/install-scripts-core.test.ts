@@ -648,6 +648,26 @@ describe('Madar install/uninstall scripts (offline)', () => {
     });
   });
 
+  test('port preflight uses WSD_PORT for the dashboard host binding', (t) => {
+    if (!bashAvailable()) {
+      t.skip('bash is not available on this host');
+      return;
+    }
+    withTemp((tmp) => {
+      const repo = makeRepo(tmp);
+      const log = path.join(tmp, 'stub.log');
+      fs.writeFileSync(log, '');
+      fs.writeFileSync(path.join(repo, '.env'), 'WSD_PORT=8080 # custom\nWSD_EMBED_PROXY_PORT=4097\n');
+      const result = runStubbed(INSTALL, ['--dir', toBashPath(repo)], tmp, log, {
+        stackRunning: false,
+        busyPort: '8080',
+      });
+      assert.strictEqual(result.status, 1, result.stdout);
+      assert.match(result.stderr, /المنفذ 8080 مستخدم بالفعل/);
+      assert.ok(!hasComposeUp(logLines(log)), 'compose ran on a busy dashboard host port');
+    });
+  });
+
   test('port preflight falls back to 4097 when .env has no embed port', (t) => {
     if (!bashAvailable()) {
       t.skip('bash is not available on this host');
@@ -692,7 +712,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
 
   test('prod overlay pins the app to loopback and trusts explicit proxy sources', () => {
     assert.match(PROD_OVERLAY_SRC, /ports:\s*!override/);
-    for (const bind of ['"127.0.0.1:3000:3000"', '"127.0.0.1:4097:4097"']) {
+    for (const bind of ['"127.0.0.1:${WSD_PORT:-3000}:3000"', '"127.0.0.1:4097:4097"']) {
       assert.ok(PROD_OVERLAY_SRC.includes(bind), `prod overlay lost the loopback bind ${bind}`);
     }
     assert.doesNotMatch(PROD_OVERLAY_SRC, /"0\.0\.0\.0:/);
@@ -720,7 +740,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
     for (const guard of [
       'BAD_HOST', 'INCOMPLETE_BINDING', 'TARGET_MISMATCH', 'UNEXPECTED_PORT',
       'BINDING_COUNT', 'PORT_SET', 'WSD_TRUSTED_PROXIES', 'WILDCARD_TRUSTED_PROXY',
-      'RUNTIME_BINDING_COUNT', 'RUNTIME_PORT_SET',
+      'RUNTIME_BINDING_COUNT', 'RUNTIME_PORT_SET', 'WSD_PORT_MISMATCH', 'DASHBOARD_PUBLISH_MISMATCH',
     ]) {
       assert.ok(PROD_BINDING_SRC.includes(guard), `binding guard lost the ${guard} check`);
     }
@@ -732,37 +752,39 @@ describe('Madar install/uninstall scripts (offline)', () => {
     assert.match(PROD_BINDING_SRC, /function valueAfterColon\(s\)[\s\S]*?return unquote\(v\)/);
     assert.match(PROD_BINDING_SRC, /in_ports && \/host_ip:\/ \{ host = valueAfterColon\(\$0\) \}/);
     assert.match(PROD_BINDING_SRC, /tolower\(trusted\) ~ \/\\\/0\$\//);
-    assert.match(PROD_BINDING_SRC, /ok: app ports 3000 and 4097 are bound to 127\.0\.0\.1 and WSD_TRUSTED_PROXIES is configured/);
+    assert.match(PROD_BINDING_SRC, /ok: app dashboard port %s and proxy port 4097 are bound to 127\.0\.0\.1 and WSD_TRUSTED_PROXIES is configured/);
+    assert.match(PROD_BINDING_SRC, /dashboard_port >= 1024 && dashboard_port <= 65535/);
     assert.match(PROD_BINDING_SRC, /exit 1/);
   });
 
   test('binding guard accepts explicit trust and the legacy alias but rejects wildcard or missing trust', (t) => {
-    const program = /printf '%s\\n' "\$cfg" \| awk '\n([\s\S]*?)\n'\); then/.exec(PROD_BINDING_SRC)?.[1];
+    const program = /if ! report=\$\(printf '%s\\n' "\$cfg" \| awk -v dashboard_port="\$dashboard_port" '\n([\s\S]*?)\n'\); then/.exec(PROD_BINDING_SRC)?.[1];
     assert.ok(program, 'could not extract the binding guard awk program');
     if (spawnSync('awk', ['--version'], { stdio: 'ignore' }).error) {
       t.skip('awk is not available on this host');
       return;
     }
-    const composeConfig = (envLines: string[]) => [
+    const composeConfig = (envLines: string[], dashboardPort = '3000', publishedDashboardPort = dashboardPort) => [
       'services:',
       '  app:',
       '    environment:',
+      `      WSD_PORT: "${dashboardPort}"`,
       ...envLines.map((line) => `      ${line}`),
       '    ports:',
       '      - host_ip: "127.0.0.1"',
-      '        published: "3000"',
+      `        published: "${publishedDashboardPort}"`,
       '        target: "3000"',
       '      - host_ip: "127.0.0.1"',
       '        published: "4097"',
       '        target: "4097"',
       '',
     ].join('\n');
-    const runGuard = (envLines: string[]) => {
+    const runGuard = (envLines: string[], dashboardPort = '3000', publishedDashboardPort = dashboardPort) => {
       let result: ReturnType<typeof spawnSync> | undefined;
       withTemp((tmp) => {
         const cfgFile = path.join(tmp, 'compose-config.yml');
-        fs.writeFileSync(cfgFile, composeConfig(envLines));
-        result = spawnSync('awk', [program, toBashPath(cfgFile)], { encoding: 'utf8', timeout: 10_000 });
+        fs.writeFileSync(cfgFile, composeConfig(envLines, dashboardPort, publishedDashboardPort));
+        result = spawnSync('awk', ['-v', `dashboard_port=${dashboardPort}`, program, toBashPath(cfgFile)], { encoding: 'utf8', timeout: 10_000 });
       });
       return result!;
     };
@@ -798,6 +820,19 @@ describe('Madar install/uninstall scripts (offline)', () => {
     const missing = runGuard(['WSD_EMBED_PROXY_PORT: "4097"']);
     assert.strictEqual(missing.status, 1);
     assert.match(missing.stdout, /WSD_TRUSTED_PROXIES missing/);
+
+    const customDashboardPort = runGuard([
+      'WSD_TRUSTED_PROXIES: "loopback,uniquelocal"',
+      'WSD_EMBED_PROXY_PORT: "4097"',
+    ], '8080');
+    assert.strictEqual(customDashboardPort.status, 0, customDashboardPort.stderr || customDashboardPort.stdout);
+
+    const mismatchedDashboardPort = runGuard([
+      'WSD_TRUSTED_PROXIES: "loopback,uniquelocal"',
+      'WSD_EMBED_PROXY_PORT: "4097"',
+    ], '8080', '3000');
+    assert.strictEqual(mismatchedDashboardPort.status, 1);
+    assert.match(mismatchedDashboardPort.stdout, /DASHBOARD_PUBLISH_MISMATCH 3000 8080/);
   });
 
   test('certbot renewal unit runs through /bin/sh and the timer is persistent', () => {
@@ -827,6 +862,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
     }
     withTemp((tmp) => {
       const repo = makeRepo(tmp);
+      fs.writeFileSync(path.join(repo, '.env'), 'WSD_PORT=8080\n');
       const log = path.join(tmp, 'stub.log');
       fs.writeFileSync(log, '');
       const result = runStubbed(
@@ -834,7 +870,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
         ['--dir', toBashPath(repo), '--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '203.0.113.10'],
         tmp,
         log,
-        { root: true, env: prodEnv(tmp) },
+        { root: true, env: { ...prodEnv(tmp), WSD_PORT: '8081' } },
       );
       assert.strictEqual(result.status, 0, `${result.stderr}\n${result.stdout}`);
 
@@ -874,12 +910,15 @@ describe('Madar install/uninstall scripts (offline)', () => {
       const finalConf = fs.readFileSync(path.join(tmp, 'nginx', 'madar.conf'), 'utf8');
       assert.match(finalConf, /server_name madar\.example\.test;/);
       assert.ok(finalConf.includes('listen 203.0.113.10:4097 ssl;'));
+      assert.ok(finalConf.includes('proxy_pass http://127.0.0.1:8081;'));
+      assert.ok(!finalConf.includes('proxy_pass http://127.0.0.1:3000;'));
       assert.ok(finalConf.includes(`root ${toBashPath(path.join(tmp, 'webroot'))};`));
       assert.doesNotMatch(finalConf, /madar\.example\.com/);
 
       assert.match(result.stdout, /اللوحة: https:\/\/madar\.example\.test/);
       assert.match(result.stdout, /https:\/\/madar\.example\.test:4097/);
       assert.ok(result.stdout.includes('203.0.113.10:4097'), 'the public TLS port was not reported');
+      assert.ok(result.stdout.includes('http://127.0.0.1:8081/api/health'), 'health polling ignored the effective WSD_PORT');
     });
   });
 
@@ -1113,8 +1152,9 @@ describe('Madar install/uninstall scripts (offline)', () => {
     assert.match(doc, /uninstall\.sh --remove-data/);
     assert.match(doc, /\b3000\b/);
     assert.match(doc, /\b4097\b/);
+    assert.match(doc, /WSD_PORT/);
     for (const fact of [
-      /127\.0\.0\.1:3000/,
+      /127\.0\.0\.1:<WSD_PORT>/,
       /127\.0\.0\.1:4097/,
       /نسخة تطبيق واحدة فقط/,
       /docker-compose\.prod-tls\.yml/,
@@ -1154,8 +1194,10 @@ describe('Madar install/uninstall scripts (offline)', () => {
       assert.match(source, /WSD_TRUSTED_PROXIES/, `${label} must mention WSD_TRUSTED_PROXIES`);
       assert.doesNotMatch(source, /^[[:space:]]*(?:export[[:space:]]+)?(?:WSD_TRUSTED_PROXIES|WSD_TRUST_PROXY)[[:space:]]*=/m, `${label} must not set a trust variable`);
     }
+    assert.match(sources[0][1], /WSD_PORT=3000/);
+    assert.match(sources[2][1], /WSD_PORT/);
     assert.match(sources[1][1], /WSD_TRUST_PROXY=1\|true/);
-    assert.match(sources[2][1], /ok: app ports 3000 and 4097 are bound to 127\.0\.0\.1 and WSD_TRUSTED_PROXIES is configured/);
+    assert.match(sources[2][1], /منفذ اللوحة المضيف المحدد في `WSD_PORT`/);
   });
 });
 

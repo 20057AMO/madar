@@ -6,10 +6,27 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import {
+  DEFAULT_DASHBOARD_HOST_PORT,
   DEFAULT_SERVER_PORT,
+  resolveDashboardHostPort,
   resolveServerPort,
   boundServerPort,
 } from '../src/services/server-port-core.ts';
+
+describe('resolveDashboardHostPort', () => {
+  test('missing or invalid values keep the dashboard publish default', () => {
+    assert.strictEqual(resolveDashboardHostPort(undefined), DEFAULT_DASHBOARD_HOST_PORT);
+    for (const junk of ['', ' ', '0', '80', '1023', '65536', '-1', '1.5', 'abc', '1e3']) {
+      assert.strictEqual(resolveDashboardHostPort(junk), DEFAULT_DASHBOARD_HOST_PORT, `WSD_PORT=${junk}`);
+    }
+  });
+
+  test('valid unprivileged ports are honored', () => {
+    assert.strictEqual(resolveDashboardHostPort('3000'), 3000);
+    assert.strictEqual(resolveDashboardHostPort('8080'), 8080);
+    assert.strictEqual(resolveDashboardHostPort('65535'), 65535);
+  });
+});
 
 describe('resolveServerPort', () => {
   test('missing or blank PORT keeps the production default', () => {

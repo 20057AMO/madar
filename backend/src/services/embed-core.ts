@@ -193,7 +193,7 @@ export function sanitizeSetCookie(values: string[] | undefined, embedCookieName 
  * True only when the request that minted it arrived over TLS, which costs
  * nothing on an HTTPS install and cuts the LAN-sniffing window there. It is
  * deliberately NOT unconditional: the documented deployment is a plain-HTTP LAN
- * (the dashboard is published on :3000 with no TLS terminator), and a browser
+ * (the dashboard is published on its host port with no TLS terminator), and a browser
  * silently DROPS a `Secure` cookie received over http:// — the IDE would then
  * fail to load with no error anywhere. `forwardedProto` is honoured only when
  * the operator opted into trusting one proxy hop (WSD_TRUST_PROXY), because

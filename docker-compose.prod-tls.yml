@@ -1,7 +1,7 @@
 services:
   app:
     ports: !override
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${WSD_PORT:-3000}:3000"
       - "127.0.0.1:4097:4097"
     environment:
       # TLS terminates in front of the app on the Docker bridge: inside the

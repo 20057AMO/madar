@@ -157,7 +157,7 @@ elif [[ -f "$certbot_service_unit" || -f "$certbot_timer_unit" ]]; then
 fi
 
 if [[ -f "$nginx_conf" ]]; then
-  if grep -Fq 'log_format madar_safe' "$nginx_conf" 2>/dev/null && grep -Fq 'proxy_pass http://127.0.0.1:3000;' "$nginx_conf" 2>/dev/null; then
+  if grep -Fq 'log_format madar_safe' "$nginx_conf" 2>/dev/null && grep -Eq 'proxy_pass http://127\.0\.0\.1:[0-9]+;' "$nginx_conf" 2>/dev/null; then
     if [[ "$(id -u)" -eq 0 ]]; then
       rm -f "$nginx_conf" || warn "تعذّر حذف $nginx_conf."
       if command -v nginx >/dev/null 2>&1; then

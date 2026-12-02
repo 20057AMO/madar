@@ -11,7 +11,7 @@
 ## 1) متطلبات مختصرة
 
 - [ ] مضيف Linux بصلاحية root، مع `ip` و`install` و`nginx` و`certbot` و`systemctl` وDocker/Compose.
-- [ ] nginx هو المستمع العام الوحيد: `:80` لتحدي ACME ثم تحويل إلى HTTPS، `:443` إلى `127.0.0.1:3000`، `:4097` إلى `127.0.0.1:4097`.
+- [ ] nginx هو المستمع العام الوحيد: `:80` لتحدي ACME ثم تحويل إلى HTTPS، `:443` إلى `127.0.0.1:<WSD_PORT>` (الافتراضي `3000`)، `:4097` إلى `127.0.0.1:4097`.
 - [ ] نسخة تطبيق واحدة فقط — بلا replicas ولا HA ولا جلسات لاصقة؛ السبب (مخازن JSON بأقفال داخل العملية، `docker.sock` للكتابة، ربط `workspaces`، حالة WS/طرفية/شات مرتبطة بالحاوية) في [INSTALL.md](INSTALL.md#الأمان-في-النشر--security-in-production-deployment). المنفذان `8100`/`4096` غير منشورَين.
 - [ ] لا تضبط `WSD_TRUSTED_PROXIES` أو `WSD_TRUST_PROXY` في `.env`؛ التراكب `docker-compose.prod-tls.yml` يضبط `WSD_TRUSTED_PROXIES` وحده بعد تأمين المنافذ. المتغير `WSD_TRUST_PROXY` مهمل.
 - [ ] `.git/config` يحوي `filemode = false`؛ استدعِ سكربتات `deploy/certbot/` عبر `bash`/`/bin/sh` لا بالتنفيذ المباشر.
@@ -32,7 +32,7 @@ bash scripts/install.sh --help
 sudo bash scripts/install.sh --prod-tls --dir <INSTALL_DIR> --domain <DOMAIN> --email <EMAIL>   # أضف --lan-ip <PUBLIC_IPv4> إن فشل الكشف التلقائي أو أعاد عنوانًا خاصًا
 ```
 
-- [ ] المثبّت ينفّذ: `obtain.sh`، ثم `docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml config --quiet`، ثم `up -d --build --remove-orphans`، ثم انتظار `http://127.0.0.1:3000/api/health` حتى 120 ثانية، ثم تثبيت إعداد nginx النهائي، ثم `check-prod-binding.sh --check-running`، ثم وحدتَي `madar.service` و`certbot-renew.timer` تحت `/etc/systemd/system/` بصلاحية `0644`.
+- [ ] يقرأ المثبّت `WSD_PORT` من `.env` (الافتراضي `3000`)، ويضبط upstream nginx عليه، ثم ينفّذ: `obtain.sh`، ثم `docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml config --quiet`، ثم `up -d --build --remove-orphans`، ثم انتظار `http://127.0.0.1:<WSD_PORT>/api/health` حتى 120 ثانية، ثم تثبيت إعداد nginx النهائي، ثم `check-prod-binding.sh --check-running`، ثم وحدتَي `madar.service` و`certbot-renew.timer` تحت `/etc/systemd/system/` بصلاحية `0644`.
 
 ## 3) بوابة التحقق الإلزامية
 
@@ -46,8 +46,8 @@ sudo bash scripts/install.sh --prod-tls --dir <INSTALL_DIR> --domain <DOMAIN> --
 
 ### الربط والمنافذ
 
-- [ ] `bash scripts/check-prod-binding.sh --dir <INSTALL_DIR> --check-running` يخرج بـ exit 0 ورسالة `ok: app ports 3000 and 4097 are bound to 127.0.0.1 and WSD_TRUSTED_PROXIES is configured`. إن طبع `skip: container wsd-pro is not running; runtime binding not checked` فالحاوية غير شغّالة؛ شغّلها ثم أعد الفحص.
-- [ ] لا يوجد ربط عام على `0.0.0.0:3000` أو `0.0.0.0:4097` في التركيب الفعّال؛ ولم تُفتح `8100`/`4096` يدويًا.
+- [ ] `bash scripts/check-prod-binding.sh --dir <INSTALL_DIR> --check-running` يخرج بـ exit 0 ويؤكد أن منفذ اللوحة المضيف المحدد في `WSD_PORT` ومنفذ `4097` مرتبطان على `127.0.0.1` مع إعداد `WSD_TRUSTED_PROXIES`. إن طبع `skip: container wsd-pro is not running; runtime binding not checked` فالحاوية غير شغّالة؛ شغّلها ثم أعد الفحص.
+- [ ] لا يوجد ربط عام على `0.0.0.0:<WSD_PORT>` أو `0.0.0.0:4097` في التركيب الفعّال؛ ولم تُفتح `8100`/`4096` يدويًا.
 
 ### TLS على 443 و4097
 
@@ -57,11 +57,11 @@ sudo bash scripts/install.sh --prod-tls --dir <INSTALL_DIR> --domain <DOMAIN> --
 
 ### جدار النار
 
-- [ ] جدار النار يسمح من الشبكة العامة بـ `80` و`443` و`4097` على المضيف فقط، ويمنع `3000` و`8100` و`4096` مباشرة. مصدر الحقيقة يذكر النتيجة دون أمر جدار محدد؛ تحقّق من المخرج: افتح `https://<DOMAIN>/api/health` و`https://<DOMAIN>:4097/` من جهاز خارج المضيف، وتأكد أن `http://<PUBLIC_IPv4>:3000/` لا يفتح.
+- [ ] جدار النار يسمح من الشبكة العامة بـ `80` و`443` و`4097` على المضيف فقط، ويمنع `WSD_PORT` و`8100` و`4096` مباشرة. مصدر الحقيقة يذكر النتيجة دون أمر جدار محدد؛ تحقّق من المخرج: افتح `https://<DOMAIN>/api/health` و`https://<DOMAIN>:4097/` من جهاز خارج المضيف، وتأكد أن `http://<PUBLIC_IPv4>:<WSD_PORT>/` لا يفتح.
 
 ### اللوحة والأسطح المدمجة
 
-- [ ] `curl -fsS http://127.0.0.1:3000/api/health` يعيد `{"status":"ok"}` من على المضيف؛ المسار مسجَّل قبل `authMiddleware` فلا يحتاج رمزًا.
+- [ ] `curl -fsS http://127.0.0.1:<WSD_PORT>/api/health` (الافتراضي `:3000`) يعيد `{"status":"ok"}` من على المضيف؛ المسار مسجَّل قبل `authMiddleware` فلا يحتاج رمزًا.
 - [ ] بحساب **محرّر فأعلى**، افتح `/#/ide` و`/#/opencode` من اللوحة: الإطار يعمل، ولا تظهر رسالة "يحتاج صلاحيات محرّر"، والكوكي `madar_embed` يحصل على `Secure`.
 - [ ] بحساب **مشاهد** تُرفض بوابة فتح الأسطح المدمجة ويظهر الإطار رسالة "يحتاج صلاحيات محرّر"؛ لا تمنح صلاحية أعلى لتجاوز الفحص.
 
@@ -86,7 +86,7 @@ sudo systemctl reload nginx
 
 | العَرَض | أول فحص |
 | --- | --- |
-| اللوحة تُفتح على `http://<PUBLIC_IPv4>:3000` | التركيب الإنتاجي لم يُطبَّق؛ أعد `docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --remove-orphans` ثم حارسة الربط |
+| اللوحة تُفتح على `http://<PUBLIC_IPv4>:<WSD_PORT>` | التركيب الإنتاجي لم يُطبَّق؛ أعد `docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --remove-orphans` ثم حارسة الربط |
 | iframe ميت أو كوكي بلا `Secure` | `X-Forwarded-Proto: https` في nginx + `WSD_TRUSTED_PROXIES=loopback,uniquelocal` في التراكب؛ سجّل دخولًا جديدًا |
 | 429 عشوائية على تسجيل الدخول/الفتح/2FA | وكيل غير موثوق أمام `WSD_TRUSTED_PROXIES`؛ راجع حارسة الربط |
 | 413 عند استيراد لقطة مشروع | `client_max_body_size 256m` في إعداد nginx |

@@ -315,6 +315,19 @@ env_port() {
   printf '%s' "${val:-4097}"
 }
 
+env_dashboard_port() {
+  local file="$1" raw val
+  if [[ -n "${WSD_PORT+x}" ]]; then
+    printf '%s' "${WSD_PORT:-3000}"
+    return
+  fi
+  [[ -f "$file" ]] || { printf '3000'; return; }
+  raw="$(grep -m1 -E '^[[:space:]]*WSD_PORT=' "$file" | cut -d= -f2- || true)"
+  val="${raw%%#*}"
+  val="$(printf '%s' "$val" | tr -d " \t\r\n'\"")"
+  printf '%s' "${val:-3000}"
+}
+
 env_has_trusted_proxy_assignment() {
   local file="$1"
   [[ -f "$file" ]] || return 1
@@ -334,6 +347,9 @@ fi
 
 EMBED_PORT="$(env_port "$PWD/.env")"
 [[ "$EMBED_PORT" =~ ^[0-9]+$ ]] && (( EMBED_PORT >= 1 && EMBED_PORT <= 65535 )) || die "قيمة WSD_EMBED_PROXY_PORT في .env غير صالحة؛ استخدم رقم منفذ بين 1 و 65535."
+DASHBOARD_PORT="$(env_dashboard_port "$PWD/.env")"
+[[ "$DASHBOARD_PORT" =~ ^[0-9]+$ ]] && (( DASHBOARD_PORT >= 1024 && DASHBOARD_PORT <= 65535 )) || die "قيمة WSD_PORT في .env غير صالحة؛ استخدم رقم منفذ بين 1024 و 65535."
+(( DASHBOARD_PORT != EMBED_PORT )) || die "يجب أن يختلف WSD_PORT عن WSD_EMBED_PROXY_PORT؛ كلاهما يحتاج إلى منفذ مضيف مستقل."
 
 if (( PROD_TLS )) && env_has_trusted_proxy_assignment "$PWD/.env"; then
   die 'لا تضبط WSD_TRUSTED_PROXIES أو WSD_TRUST_PROXY في .env؛ التراكب الإنتاجي يضبط WSD_TRUSTED_PROXIES وحده بعد تأمين المنافذ. المتغير WSD_TRUST_PROXY مهمل.'
@@ -342,7 +358,7 @@ fi
 if stack_running; then
   info "Madar يعمل بالفعل في $INSTALL_DIR؛ تم تخطي فحص المنافذ لأن الحاويات تعمل وسيتم تحديثها."
 else
-  check_ports=(3000)
+  check_ports=("$DASHBOARD_PORT")
   if (( PROD_TLS )); then
     check_ports+=( 4097 )
   else
@@ -446,7 +462,7 @@ wait_for_health() {
     remaining=$(( deadline - SECONDS ))
     (( remaining > 0 )) || return 1
     if (( remaining > 5 )); then timeout=5; else timeout="$remaining"; fi
-    body="$(curl -fsS --max-time "$timeout" http://127.0.0.1:3000/api/health 2>/dev/null || true)"
+    body="$(curl -fsS --max-time "$timeout" "http://127.0.0.1:$DASHBOARD_PORT/api/health" 2>/dev/null || true)"
     if [[ "$body" == *'"status":"ok"'* || "$body" == *'"status": "ok"'* ]]; then
       return 0
     fi
@@ -456,14 +472,14 @@ wait_for_health() {
 }
 
 if ! wait_for_health; then
-  printf 'تعذّر الحصول على استجابة سليمة من /api/health خلال 120 ثانية.\n' >&2
+  printf 'تعذّر الحصول على استجابة سليمة من /api/health على المنفذ %s خلال 120 ثانية.\n' "$DASHBOARD_PORT" >&2
   printf 'افحص السجلات: cd %q && docker compose logs --tail=100 app\n' "$INSTALL_DIR" >&2
   exit 1
 fi
-info "فحص الصحة نجح: http://127.0.0.1:3000/api/health"
+info "فحص الصحة نجح: http://127.0.0.1:$DASHBOARD_PORT/api/health"
 
 if (( PROD_TLS )); then
-  awk -v domain="$MADAR_DOMAIN" -v lan_ip="$MADAR_LAN_IP" -v webroot="$CERTBOT_WEBROOT" '
+  awk -v domain="$MADAR_DOMAIN" -v lan_ip="$MADAR_LAN_IP" -v webroot="$CERTBOT_WEBROOT" -v dashboard_port="$DASHBOARD_PORT" '
   function replace_all(s, old, new,   out, idx) {
     out = ""
     while ((idx = index(s, old)) > 0) {
@@ -476,10 +492,12 @@ if (( PROD_TLS )); then
     line = $0
     line = replace_all(line, "madar.example.com", domain)
     line = replace_all(line, "/var/www/certbot", webroot)
+    line = replace_all(line, "127.0.0.1:3000", "127.0.0.1:" dashboard_port)
     if (line == "    listen 4097 ssl;") line = "    listen " lan_ip ":4097 ssl;"
     print line
   }' deploy/nginx/madar.conf > "$final_conf"
   grep -q "server_name $MADAR_DOMAIN;" "$final_conf" || die "فشل تبديل النطاق في إعداد nginx."
+  grep -q "proxy_pass http://127.0.0.1:$DASHBOARD_PORT;" "$final_conf" || die "فشل تبديل upstream لوحة Madar في إعداد nginx."
   grep -q "listen $MADAR_LAN_IP:4097 ssl;" "$final_conf" || die "فشل تبديل عنوان :4097 في إعداد nginx."
   grep -q "root $CERTBOT_WEBROOT;" "$final_conf" || die "فشل تبديل مسار ACME في إعداد nginx."
   ! grep -q 'madar\.example\.com' "$final_conf" || die "بقيت قيمة النطاق النموذجية في إعداد nginx."
@@ -493,7 +511,7 @@ if (( PROD_TLS )); then
   info "تم تثبيت إعداد nginx النهائي: https://$MADAR_DOMAIN و https://$MADAR_DOMAIN:4097"
 
   bash scripts/check-prod-binding.sh --dir "$INSTALL_DIR" --check-running || die "فحص ربط الإنتاج فشل."
-  info "حارسة الربط نجحت: المنفذان 3000 و4097 مرتبطان على 127.0.0.1."
+  info "حارسة الربط نجحت: منفذا Madar $DASHBOARD_PORT و4097 مرتبطان على 127.0.0.1."
 fi
 
 if (( SYSTEMD )); then
@@ -539,9 +557,9 @@ info "تم تثبيت Madar بنجاح في: $INSTALL_DIR"
 if (( PROD_TLS )); then
   info "اللوحة: https://$MADAR_DOMAIN"
   info "VS Code و OpenCode: https://$MADAR_DOMAIN:4097 — عبر الوكيل المصادَق، مع بوابة editor+"
-  info "تأكد أن جدار النار يسمح بـ 80 و443 و$MADAR_LAN_IP:4097 فقط، ولا يسمح بالوصول المباشر إلى 127.0.0.1:3000."
+  info "تأكد أن جدار النار يسمح بـ 80 و443 و$MADAR_LAN_IP:4097 فقط، ولا يسمح بالوصول المباشر إلى 127.0.0.1:$DASHBOARD_PORT."
 else
-  info "اللوحة: http://localhost:3000 — أنشئ الحساب الأول عند الزيارة الأولى."
+  info "اللوحة: http://localhost:$DASHBOARD_PORT — أنشئ الحساب الأول عند الزيارة الأولى."
   info "VS Code و OpenCode يُفتحان من داخل اللوحة عبر الوكيل المصادَق على المنفذ $EMBED_PORT."
-  info "تنبيه أمني: المنفذان 3000 و$EMBED_PORT يُنشران على 127.0.0.1 افتراضيًا. إذا ضبطت WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0 فاستخدم --prod-tls أو أنهِ TLS أمامهما معًا قبل مشاركة العنوان مع الفريق."
+  info "تنبيه أمني: المنفذان $DASHBOARD_PORT و$EMBED_PORT يُنشران على 127.0.0.1 افتراضيًا. إذا ضبطت WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0 فاستخدم --prod-tls أو أنهِ TLS أمامهما معًا قبل مشاركة العنوان مع الفريق."
 fi

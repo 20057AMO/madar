@@ -33,6 +33,7 @@ import { parseCpu, parseMemory, sanitizeLimitsPatch, limitsEqual, isEmptyLimits,
 import { runSweep } from './workspace-janitor';
 import { WORKSPACE_LIFECYCLE_LOCK } from './janitor-core';
 import { isPortConflictError, PORTS_IN_USE_MESSAGE } from './port-conflict-core';
+import { resolveDashboardHostPort } from './server-port-core';
 import { withFileLockAsync } from './write-queue';
 import {
   createOpencodeSession,
@@ -322,7 +323,8 @@ function normalizeEnv(env?: Record<string, string>): Record<string, string> {
  * duplicate route filters on them; one definition, so the three can never drift
  * the way an inline copy does).
  *
- *  - PORT / dashboard — the authenticated surface.
+ *  - WSD_PORT — the host-published authenticated dashboard surface. The app
+ *    itself keeps listening on PORT inside the container.
  *  - WSD_IDE_PORT / WSD_OPENCODE_PORT — the embedded upstreams' own ports. They
  *    are loopback-bound in-container and NOT published any more, but they are
  *    still the addresses code-server/opencode listen on inside the app container,
@@ -333,7 +335,7 @@ function normalizeEnv(env?: Record<string, string>): Record<string, string> {
  */
 export function reservedMadarPorts(): { port: number; label: string }[] {
   return [
-    { port: Number(process.env.PORT) || 3000, label: 'the Madar dashboard' },
+    { port: resolveDashboardHostPort(process.env.WSD_PORT), label: 'the Madar dashboard' },
     { port: Number(process.env.WSD_IDE_PORT) || 8100, label: 'the Madar VS Code service' },
     { port: Number(process.env.WSD_OPENCODE_PORT) || 4096, label: 'the Madar opencode web UI' },
     { port: Number(process.env.WSD_EMBED_PROXY_PORT) || 4097, label: 'the Madar embedded-surface proxy' },

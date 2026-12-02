@@ -281,6 +281,8 @@ export interface ServerInfo {
   lanIp: string | null;
   tailscaleIp: string | null;
   basePort: number;
+  dashboardHostPort: number;
+  embeddedProxyPort: number;
   hostCpu: number;
   hostMemBytes: number;
   uptime: number;

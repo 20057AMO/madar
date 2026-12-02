@@ -39,6 +39,7 @@ import {
   deleteWebhook,
   testWebhook,
   getStorageMetrics,
+  getServerInfo,
   getUpdates,
   checkUpdates,
   getUpdatesLog,
@@ -49,6 +50,7 @@ import {
   type WebhookEvent,
   type WebhookInput,
   type StorageMetrics,
+  type ServerInfo,
   type ApplyState,
   type ComponentStatus,
   type UpdatesStatus,
@@ -407,6 +409,7 @@ export function Settings() {
   const SETTINGS: NavItem[] = [
     { id: 'sec-security', icon: <KeyRound width={13} height={13} class="icon" />, label: t2('الأمان', 'Security') },
     { id: 'sec-webhooks', icon: <BellRing width={13} height={13} class="icon" />, label: t2('التنبيهات', 'Alerts') },
+    { id: 'sec-network', icon: <SettingsIcon width={13} height={13} class="icon" />, label: t2('منفذ اللوحة', 'Dashboard port') },
     { id: 'sec-storage', icon: <HardDrive width={13} height={13} class="icon" />, label: t2('التخزين', 'Storage') },
     { id: 'sec-backup', icon: <DownloadCloud width={13} height={13} class="icon" />, label: t2('النسخ الاحتياطي', 'Backup') },
     { id: 'sec-activity', icon: <ScrollText width={13} height={13} class="icon" />, label: t2('النشاط', 'Activity') },
@@ -515,6 +518,12 @@ export function Settings() {
   const [whDelete, setWhDelete] = useState<Webhook | null>(null);
   const [whDeleting, setWhDeleting] = useState(false);
 
+  // ── Dashboard host-port guide ──
+  const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
+  const [dashboardPortDraft, setDashboardPortDraft] = useState('');
+  const [portInfoError, setPortInfoError] = useState<string | null>(null);
+  const [portGuideMsg, setPortGuideMsg] = useState<Msg>(null);
+
   // ── Disk usage / storage metrics ──
   const [storage, setStorage] = useState<StorageMetrics | null>(null);
   const [storageRefreshing, setStorageRefreshing] = useState(false);
@@ -547,6 +556,20 @@ export function Settings() {
         setWhMsg({ type: 'err', text: err.message || t2('فشل تحميل الويب هوكات', 'Failed to load webhooks') });
         setWebhooks([]);
       });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    getServerInfo()
+      .then((r) => {
+        if (cancelled) return;
+        setServerInfo(r);
+        setDashboardPortDraft(String(r.dashboardHostPort));
+      })
+      .catch((err: any) => {
+        if (!cancelled) setPortInfoError(err.message || t2('تعذّر تحميل إعداد المنفذ الحالي.', 'Could not load the current port configuration.'));
+      });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -766,6 +789,22 @@ export function Settings() {
       setWhMsg({ type: 'err', text: err.message || t2('فشل حذف الويب هوك', 'Failed to delete webhook') });
     } finally {
       setWhDeleting(false);
+    }
+  };
+
+  const dashboardPortNumber = /^\d+$/.test(dashboardPortDraft) ? Number(dashboardPortDraft) : NaN;
+  const dashboardPortValid =
+    Number.isSafeInteger(dashboardPortNumber) &&
+    dashboardPortNumber >= 1024 &&
+    dashboardPortNumber <= 65535 &&
+    dashboardPortNumber !== serverInfo?.embeddedProxyPort;
+
+  const copyPortGuide = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setPortGuideMsg({ type: 'ok', text: t2('تم النسخ إلى الحافظة.', 'Copied to clipboard.') });
+    } catch (err: any) {
+      setPortGuideMsg({ type: 'err', text: err.message || t2('تعذّر النسخ؛ انسخ النص يدويًا.', 'Could not copy; copy the text manually.') });
     }
   };
 
@@ -1177,6 +1216,91 @@ export function Settings() {
             </div>
           )}
         </>
+      </section>
+
+      {/* Dashboard host-port configuration guide */}
+      <section class="panel settings-section" id="sec-network">
+        <SectionHead
+          icon={<SettingsIcon width={15} height={15} />}
+          title={t2('منفذ لوحة Madar', 'Madar dashboard port')}
+          desc={t2(
+            'غيّر منفذ المضيف المنشور للوحة وواجهة API. يظل منفذ التطبيق داخل الحاوية 3000.',
+            'Configure the host-published port for the dashboard and API. The app still listens on port 3000 inside the container.',
+          )}
+        />
+        <p class="settings-hint" style="margin-top:0">
+          {t2(
+            'لا يمكن للحاوية تغيير ربط Docker بنفسها؛ هذه الواجهة تولّد الإعدادات فقط ولا تطبّق التغيير. حدّث .env على المضيف ثم أعد إنشاء خدمة app. عند استخدام TLS، يبقى عنوان HTTPS العام كما هو، لكن يجب تحديث upstream الخاص بـ nginx.',
+            'Docker port bindings cannot be changed from inside the container. This panel generates the configuration but does not apply it. Update the host .env and recreate the app service. With TLS, the public HTTPS address stays the same, but nginx’s upstream must also be updated.',
+          )}
+        </p>
+        {serverInfo ? (
+          <>
+            <div class="set-grid2">
+              <div>
+                <span class="field-label">{t2('المنفذ المنشور حاليًا', 'Current published port')}</span>
+                <div><code class="mono">{serverInfo.dashboardHostPort}</code></div>
+              </div>
+              <div>
+                <label class="field-label" for="dashboard-host-port">{t2('المنفذ الجديد', 'New host port')}</label>
+                <input
+                  id="dashboard-host-port"
+                  class="modern-input"
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  step={1}
+                  value={dashboardPortDraft}
+                  onInput={(e: any) => setDashboardPortDraft(e.currentTarget.value)}
+                />
+                {!dashboardPortValid && (
+                  <div class="login-error" role="alert" style="margin-top:6px">
+                    {dashboardPortNumber === serverInfo.embeddedProxyPort
+                      ? t2('هذا المنفذ مستخدم لوكيل VS Code وOpenCode.', 'This port is already used by the VS Code and OpenCode proxy.')
+                      : t2('أدخل رقمًا صحيحًا بين 1024 و65535.', 'Enter a whole number between 1024 and 65535.')}
+                  </div>
+                )}
+              </div>
+            </div>
+            {portGuideMsg && (
+              <div class={portGuideMsg.type === 'ok' ? 'chat-save-msg' : 'login-error'} style="margin-top:8px" role={portGuideMsg.type === 'ok' ? 'status' : 'alert'}>
+                {portGuideMsg.text}
+              </div>
+            )}
+            <div style="margin-top:14px">
+              <div class="set-caption">{t2('1. أضف هذا السطر إلى ملف .env على المضيف', '1. Set this line in the host .env file')}</div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <code class="mono">WSD_PORT={dashboardPortValid ? dashboardPortNumber : '—'}</code>
+                <button class="btn-ghost sm" onClick={() => void copyPortGuide(`WSD_PORT=${dashboardPortNumber}`)} disabled={!dashboardPortValid}>
+                  {t2('نسخ السطر', 'Copy setting')}
+                </button>
+              </div>
+              <div class="set-caption" style="margin-top:12px">{t2('2. من مجلد تثبيت Madar، أعد إنشاء خدمة التطبيق', '2. From the Madar install directory, recreate the app service')}</div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <code class="mono">docker compose up -d --force-recreate app</code>
+                <button class="btn-ghost sm" onClick={() => void copyPortGuide('docker compose up -d --force-recreate app')}>
+                  {t2('نسخ الأمر', 'Copy command')}
+                </button>
+              </div>
+              <div class="set-caption" style="margin-top:12px">{t2('لتركيب الإنتاج مع TLS', 'For a production TLS installation')}</div>
+              <p class="settings-hint" style="margin:4px 0">
+                {t2('استخدم أمر Compose التالي، ثم غيّر سطر proxy_pass في إعداد Madar لدى nginx إلى المنفذ الجديد وأعد تحميله.', 'Use this Compose command, then change Madar’s proxy_pass line in nginx to the new port and reload nginx.')}
+              </p>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <code class="mono">docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --force-recreate app</code>
+                <button class="btn-ghost sm" onClick={() => void copyPortGuide('docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --force-recreate app')}>
+                  {t2('نسخ أمر الإنتاج', 'Copy production command')}
+                </button>
+              </div>
+              <div style="margin-top:8px"><code class="mono">proxy_pass http://127.0.0.1:{dashboardPortValid ? dashboardPortNumber : '—'};</code></div>
+              <div style="margin-top:6px"><code class="mono">sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code></div>
+            </div>
+          </>
+        ) : portInfoError ? (
+          <div class="login-error" role="alert">{portInfoError}</div>
+        ) : (
+          <div class="dim" role="status">{t2('جارٍ تحميل إعدادات المنفذ…', 'Loading port configuration…')}</div>
+        )}
       </section>
 
       {/* Storage / disk usage */}

@@ -350,10 +350,10 @@ python backend/tests/e2e/reviews_ui.py
 
 | Item | Value |
 |------|-------|
-| Dashboard / API | `3000` (env `PORT`) |
+| Dashboard / API | host publish `WSD_PORT` (default `3000`) → container `PORT=3000` |
 | Embedded-surface proxy (the ONLY route to the IDE / opencode) | `4097` (`WSD_EMBED_PROXY_PORT`), editor+ `madar_embed` cookie |
 | Production public listeners | nginx on the host: `80` (ACME challenge → HTTPS redirect), `443` (dashboard/API), `4097` (embedded proxy TLS) |
-| Production app bind | `127.0.0.1:3000` and `127.0.0.1:4097` via `docker-compose.prod-tls.yml` |
+| Production app bind | `127.0.0.1:$WSD_PORT` (default `3000`) → container `3000`, plus `127.0.0.1:4097` via `docker-compose.prod-tls.yml` |
 | Web IDE (code-server) | `127.0.0.1:8080` in-container (`WSD_IDE_INTERNAL_PORT`) — not published; `8100` stays reserved |
 | opencode web | `127.0.0.1:4096` in-container (`WSD_OPENCODE_PORT`) — not published |
 | App container | `wsd-pro` |
@@ -373,15 +373,15 @@ Production runs **one** app instance. nginx is the only public listener; the app
 ```text
 public                 nginx (host)                     app container (loopback only)
 :80    ── ACME challenge, then redirect to HTTPS
-:443   ──►  127.0.0.1:3000   (dashboard + API)
+:443   ──►  127.0.0.1:<WSD_PORT>   (dashboard + API; default 3000)
 :4097  ──►  127.0.0.1:4097   (authenticated embedded-surface proxy)
                                     ├─► 127.0.0.1:8080  code-server --auth none
                                     └─► 127.0.0.1:4096  opencode web
 ```
 
-- `:3000` carries the authenticated dashboard/API and the JWT sent from `localStorage`.
+- `WSD_PORT` (default `3000`) carries the authenticated dashboard/API and the JWT sent from `localStorage`; the app listens internally on `PORT=3000`.
 - `:4097` is the **only** route to code-server and opencode. The raw `8100`/`4096` publishes are gone; both upstreams bind to `127.0.0.1` inside the app container and have no address on any Docker network.
-- `WSD_TRUSTED_PROXIES` belongs **only** in the production override. The base compose publishes `3000`/`4097` on `127.0.0.1` (`WSD_EMBEDDED_PUBLISH_HOST`, default `127.0.0.1`), so do not combine a `0.0.0.0` publish with proxy trust; a startup warning fires when trust is enabled while the publish host is `0.0.0.0`.
+- `WSD_TRUSTED_PROXIES` belongs **only** in the production override. The base compose publishes `WSD_PORT` (default `3000`) / `4097` on `127.0.0.1` (`WSD_EMBEDDED_PUBLISH_HOST`, default `127.0.0.1`), so do not combine a `0.0.0.0` publish with proxy trust; a startup warning fires when trust is enabled while the publish host is `0.0.0.0`.
 - Serve the two surfaces by **port, not path prefix**: `madar_embed` is host-scoped (cookies ignore ports), and opencode serves absolute `/assets/…` URLs so it owns the origin root.
 - TLS is required. On cleartext, one on-path attacker reads both the dashboard JWT and the `madar_embed` cookie. The cookie is issued `Secure` only on a trusted TLS link (`WSD_TRUSTED_PROXIES` matches the proxy hop plus `X-Forwarded-Proto: https`), because an unconditional `Secure` flag would be silently dropped by browsers on a plain-HTTP LAN install.
 - nginx access logs must use `$uri`, never `$request_uri`: WebSocket connections carry the JWT in `?token=`, and `$request_uri` would write it to disk. Set `client_max_body_size 256m`: the app caps snapshot import at 200 MB and `256m` leaves room for multipart data and upload headers; see [INSTALL.md](INSTALL.md#الأمان-في-النشر--security-in-production-deployment) for the full nginx contract and deployment sequence.
