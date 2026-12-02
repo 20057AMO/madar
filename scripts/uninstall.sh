@@ -2,6 +2,8 @@
 set -euo pipefail
 
 SYSTEMD_UNIT="${MADAR_SYSTEMD_UNIT:-/etc/systemd/system/madar.service}"
+PORT_MANAGER_SYSTEMD_UNIT="${MADAR_PORT_MANAGER_SYSTEMD_UNIT:-/etc/systemd/system/madar-port-manager.service}"
+PORT_MANAGER_TOKEN_FILE="${MADAR_PORT_MANAGER_TOKEN_FILE:-/etc/madar-port-manager.token}"
 REMOVE_DATA=0
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_DEFAULT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
@@ -99,6 +101,19 @@ if [[ -f "$SYSTEMD_UNIT" ]]; then
   fi
 fi
 
+PORT_MANAGER_OURS=0
+if [[ -f "$PORT_MANAGER_SYSTEMD_UNIT" ]]; then
+  manager_wd="$(awk '/^WorkingDirectory=/{sub(/^WorkingDirectory=/, ""); gsub(/"/, ""); print; exit}' "$PORT_MANAGER_SYSTEMD_UNIT" 2>/dev/null || true)"
+  [[ -n "$manager_wd" && "$manager_wd" == "$TARGET_DIR" ]] || die "وحدة madar-port-manager.service تشير إلى مسار تثبيت آخر؛ تم الإلغاء لحماية التثبيت الآخر."
+  PORT_MANAGER_OURS=1
+fi
+
+if (( PORT_MANAGER_OURS )) && command -v systemctl >/dev/null 2>&1 && [[ "$(id -u)" -eq 0 ]]; then
+  systemctl disable --now madar-port-manager.service >/dev/null 2>&1 || die "تعذّر إيقاف مدير تغيير المنفذ؛ أُلغي إيقاف Madar لتجنّب تعارض أثناء العملية."
+elif (( PORT_MANAGER_OURS )); then
+  die "يجب تشغيل uninstall بصلاحيات root لإيقاف مدير تغيير المنفذ قبل إيقاف الحاويات."
+fi
+
 if [[ ! -d "$DIR" ]]; then
   warn "المجلد $DIR غير موجود؛ تم تخطي إيقاف Docker Compose."
 else
@@ -121,11 +136,17 @@ if command -v systemctl >/dev/null 2>&1; then
   if [[ "$(id -u)" -eq 0 ]]; then
     systemctl disable --now madar.service >/dev/null 2>&1 || warn "تعذّر إيقاف أو تعطيل madar.service (قد لا يكون مثبّتًا)."
     rm -f "$SYSTEMD_UNIT" || warn "تعذّر حذف $SYSTEMD_UNIT."
+    if (( PORT_MANAGER_OURS )); then
+      rm -f "$PORT_MANAGER_SYSTEMD_UNIT" "$PORT_MANAGER_TOKEN_FILE" || warn "تعذّر حذف ملفات مدير تغيير المنفذ."
+    fi
     systemctl daemon-reload || warn "تعذّر تنفيذ systemctl daemon-reload."
     info "تمت إزالة وحدة systemd (إن كانت موجودة)."
   else
     info "لإزالة وحدة systemd، نفّذ:"
     printf 'sudo systemctl disable --now madar.service; sudo rm -f %q; sudo systemctl daemon-reload\n' "$SYSTEMD_UNIT"
+    if (( PORT_MANAGER_OURS )); then
+      printf 'sudo systemctl disable --now madar-port-manager.service; sudo rm -f %q %q; sudo systemctl daemon-reload\n' "$PORT_MANAGER_SYSTEMD_UNIT" "$PORT_MANAGER_TOKEN_FILE"
+    fi
   fi
 else
   info "systemctl غير متاح؛ تم تخطي خطوة systemd."

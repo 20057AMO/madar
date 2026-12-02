@@ -12,6 +12,7 @@
 
 export const DEFAULT_SERVER_PORT = 3000;
 export const DEFAULT_DASHBOARD_HOST_PORT = 3000;
+export const HOST_PORT_MANAGER_PORT = 48765;
 
 /** Resolve the host-side dashboard publish port; zero and privileged ports are invalid. */
 export function resolveDashboardHostPort(value: string | undefined): number {
@@ -19,7 +20,9 @@ export function resolveDashboardHostPort(value: string | undefined): number {
   const text = value.trim();
   if (!/^\d+$/.test(text)) return DEFAULT_DASHBOARD_HOST_PORT;
   const port = Number(text);
-  if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) return DEFAULT_DASHBOARD_HOST_PORT;
+  if (!Number.isSafeInteger(port) || port < 1024 || port > 65535 || port === HOST_PORT_MANAGER_PORT) {
+    return DEFAULT_DASHBOARD_HOST_PORT;
+  }
   return port;
 }
 

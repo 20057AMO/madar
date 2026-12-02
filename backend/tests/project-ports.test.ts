@@ -176,6 +176,7 @@ describe('Project published-ports editing', { skip: HEAVY_SKIP }, () => {
       [{ ports: [3000] }, 400, /reserved for the Madar dashboard/i],
       [{ ports: [8100] }, 400, /reserved/i],
       [{ ports: [4096] }, 400, /reserved/i],
+      [{ ports: [48765] }, 400, /reserved/i],
       [{ ports: [80] }, 400, /privileged system port/i],
       [{ ports: ['abc'] }, 400, /Invalid port/i],
       [{ ports: [0] }, 400, /Invalid port/],

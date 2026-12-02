@@ -13,6 +13,8 @@ NGINX_CONF="${MADAR_NGINX_CONF:-/etc/nginx/conf.d/madar.conf}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_DEFAULT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 SYSTEMD_UNIT="${MADAR_SYSTEMD_UNIT:-/etc/systemd/system/madar.service}"
+PORT_MANAGER_SYSTEMD_UNIT="${MADAR_PORT_MANAGER_SYSTEMD_UNIT:-/etc/systemd/system/madar-port-manager.service}"
+PORT_MANAGER_TOKEN_FILE="${MADAR_PORT_MANAGER_TOKEN_FILE:-/etc/madar-port-manager.token}"
 CERTBOT_SERVICE_UNIT="${MADAR_CERTBOT_SERVICE_UNIT:-/etc/systemd/system/certbot-renew.service}"
 CERTBOT_TIMER_UNIT="${MADAR_CERTBOT_TIMER_UNIT:-/etc/systemd/system/certbot-renew.timer}"
 PID1_DIR="${MADAR_SYSTEMD_PID1_DIR:-/run/systemd/system}"
@@ -244,8 +246,11 @@ fi
 cd "$DIR"
 INSTALL_DIR="$(pwd -P)"
 UNIT_TEMPLATE="packaging/systemd/madar.service"
+PORT_MANAGER_UNIT_TEMPLATE="packaging/systemd/madar-port-manager.service"
 RENEW_SERVICE_TEMPLATE="packaging/systemd/certbot-renew.service"
 RENEW_TIMER_TEMPLATE="packaging/systemd/certbot-renew.timer"
+NGINX_CONF_DIR="$(dirname -- "$NGINX_CONF")"
+[[ "$NGINX_CONF_DIR" == /* ]] || NGINX_CONF_DIR="$INSTALL_DIR/$NGINX_CONF_DIR"
 
 COMPOSE_ARGS=(-f docker-compose.yml)
 if (( PROD_TLS )); then
@@ -281,8 +286,13 @@ verify_systemd_install_dir() {
 
 if (( SYSTEMD )); then
   [[ -f "$UNIT_TEMPLATE" ]] || die "قالب الوحدة $UNIT_TEMPLATE غير موجود في $INSTALL_DIR."
+  [[ -f "$PORT_MANAGER_UNIT_TEMPLATE" ]] || die "قالب الوحدة $PORT_MANAGER_UNIT_TEMPLATE غير موجود في $INSTALL_DIR."
   verify_systemd_install_dir
   check_unit_collision
+  if [[ -f "$PORT_MANAGER_SYSTEMD_UNIT" ]]; then
+    manager_wd="$(awk '/^WorkingDirectory=/{sub(/^WorkingDirectory=/, ""); gsub(/"/, ""); print; exit}' "$PORT_MANAGER_SYSTEMD_UNIT" 2>/dev/null || true)"
+    [[ "$manager_wd" == "$INSTALL_DIR" ]] || die "توجد وحدة madar-port-manager.service تشير إلى مسار تثبيت آخر؛ يُسمح بتثبيت Madar واحد فقط على كل مضيف."
+  fi
 fi
 
 if (( PROD_TLS )); then
@@ -350,9 +360,27 @@ EMBED_PORT="$(env_port "$PWD/.env")"
 DASHBOARD_PORT="$(env_dashboard_port "$PWD/.env")"
 [[ "$DASHBOARD_PORT" =~ ^[0-9]+$ ]] && (( DASHBOARD_PORT >= 1024 && DASHBOARD_PORT <= 65535 )) || die "قيمة WSD_PORT في .env غير صالحة؛ استخدم رقم منفذ بين 1024 و 65535."
 (( DASHBOARD_PORT != EMBED_PORT )) || die "يجب أن يختلف WSD_PORT عن WSD_EMBED_PROXY_PORT؛ كلاهما يحتاج إلى منفذ مضيف مستقل."
+(( DASHBOARD_PORT != 48765 )) || die "المنفذ 48765 محجوز لمدير تغيير منفذ Madar."
 
 if (( PROD_TLS )) && env_has_trusted_proxy_assignment "$PWD/.env"; then
   die 'لا تضبط WSD_TRUSTED_PROXIES أو WSD_TRUST_PROXY في .env؛ التراكب الإنتاجي يضبط WSD_TRUSTED_PROXIES وحده بعد تأمين المنافذ. المتغير WSD_TRUST_PROXY مهمل.'
+fi
+
+PORT_MANAGER_READY=0
+PORT_MANAGER_BIND_HOST=''
+if (( SYSTEMD )) && [[ "$(id -u)" -eq 0 && -x /usr/bin/python3 ]] && command -v ip >/dev/null 2>&1; then
+  bridge_gateway="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true)"
+  if [[ "$bridge_gateway" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && ip -4 -o addr show | awk -v gateway="$bridge_gateway" '{ split($4, address, "/"); if (address[1] == gateway) found = 1 } END { exit !found }'; then
+    PORT_MANAGER_READY=1
+    PORT_MANAGER_BIND_HOST="$bridge_gateway"
+    port_manager_configure_args=(--configure --env-file "$INSTALL_DIR/.env" --token-file "$PORT_MANAGER_TOKEN_FILE")
+    /usr/bin/python3 scripts/port-manager.py "${port_manager_configure_args[@]}"
+    info "تم تجهيز مدير تغيير المنفذ التلقائي على واجهة Docker الداخلية."
+  else
+    warn "لم يتوفر عنوان بوابة Docker محلي يمكن تقييده عليه؛ سيبقى تغيير المنفذ اليدوي متاحًا."
+  fi
+elif (( SYSTEMD )); then
+  warn "يلزم /usr/bin/python3 وواجهات Docker محلية لتجهيز مدير تغيير المنفذ؛ سيبقى التغيير اليدوي متاحًا."
 fi
 
 if stack_running; then
@@ -391,6 +419,10 @@ render_unit() {
     line="${line//@MADAR_EMAIL@/$MADAR_EMAIL}"
     line="${line//@MADAR_WEBROOT@/$CERTBOT_WEBROOT}"
     line="${line//@MADAR_NGINX_CONF@/$NGINX_CONF}"
+    line="${line//@MADAR_NGINX_CONF_DIR@/$NGINX_CONF_DIR}"
+    line="${line//@MADAR_PORT_MANAGER_TOKEN_FILE@/$PORT_MANAGER_TOKEN_FILE}"
+    line="${line//@MADAR_PORT_MANAGER_BIND_HOST@/$PORT_MANAGER_BIND_HOST}"
+    line="${line//@MADAR_PORT_MANAGER_TLS@/$PROD_TLS}"
     printf '%s\n' "$line"
   done < "$source" > "$target"
 }
@@ -518,6 +550,12 @@ if (( SYSTEMD )); then
   unit_tmp="$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/madar.service.XXXXXX")"
   TEMP_FILES+=("$unit_tmp")
   render_unit "$UNIT_TEMPLATE" "$unit_tmp"
+  port_manager_unit_tmp=''
+  if (( PORT_MANAGER_READY )); then
+    port_manager_unit_tmp="$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/madar-port-manager.service.XXXXXX")"
+    TEMP_FILES+=("$port_manager_unit_tmp")
+    render_unit "$PORT_MANAGER_UNIT_TEMPLATE" "$port_manager_unit_tmp"
+  fi
 
   if (( PROD_TLS )); then
     renew_service_tmp="$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/certbot-renew.service.XXXXXX")"
@@ -529,11 +567,21 @@ if (( SYSTEMD )); then
 
   if [[ "$(id -u)" -eq 0 ]]; then
     install -m 0644 "$unit_tmp" "$SYSTEMD_UNIT"
+    if (( PORT_MANAGER_READY )); then
+      install -m 0644 "$port_manager_unit_tmp" "$PORT_MANAGER_SYSTEMD_UNIT"
+    fi
     if (( PROD_TLS )); then
       install -m 0644 "$renew_service_tmp" "$CERTBOT_SERVICE_UNIT"
       install -m 0644 "$renew_timer_tmp" "$CERTBOT_TIMER_UNIT"
     fi
     systemctl daemon-reload
+    if (( PORT_MANAGER_READY )); then
+      if systemctl enable madar-port-manager.service && systemctl restart madar-port-manager.service; then
+        info "تم تفعيل مدير تغيير منفذ Madar."
+      else
+        warn "تعذّر تشغيل مدير تغيير المنفذ؛ بقيت الخدمة الأساسية دون تغيير المنفذ التلقائي."
+      fi
+    fi
     systemctl enable --now madar.service
     if (( PROD_TLS )); then
       systemctl enable --now certbot-renew.timer

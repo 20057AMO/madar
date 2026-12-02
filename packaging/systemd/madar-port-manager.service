@@ -1,0 +1,37 @@
+[Unit]
+Description=Madar Dashboard Port Manager
+Documentation=https://github.com/20057AMO/madar
+Requires=docker.service
+After=docker.service network-online.target
+@PROD_TLS@After=nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory="@MADAR_DIR@"
+Environment="MADAR_DIR=@MADAR_DIR@"
+Environment="MADAR_PORT_MANAGER_ENV=@MADAR_DIR@/.env"
+Environment="MADAR_PORT_MANAGER_TOKEN_FILE=@MADAR_PORT_MANAGER_TOKEN_FILE@"
+Environment="MADAR_PORT_MANAGER_STATE=/var/lib/madar-port-manager/state.json"
+Environment="MADAR_PORT_MANAGER_BIND_HOST=@MADAR_PORT_MANAGER_BIND_HOST@"
+Environment="MADAR_PORT_MANAGER_TLS=@MADAR_PORT_MANAGER_TLS@"
+Environment="MADAR_NGINX_CONF=@MADAR_NGINX_CONF@"
+ExecStart=/usr/bin/python3 "@MADAR_DIR@/scripts/port-manager.py"
+Restart=on-failure
+RestartSec=2
+StateDirectory=madar-port-manager
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+@DEV_ONLY@ReadWritePaths="@MADAR_DIR@"
+@PROD_TLS@ReadWritePaths="@MADAR_DIR@" "@MADAR_NGINX_CONF_DIR@"
+
+[Install]
+WantedBy=multi-user.target

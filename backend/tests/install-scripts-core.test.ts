@@ -11,6 +11,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const INSTALL = path.join(ROOT, 'scripts', 'install.sh');
 const UNINSTALL = path.join(ROOT, 'scripts', 'uninstall.sh');
 const UNIT_TEMPLATE = path.join(ROOT, 'packaging', 'systemd', 'madar.service');
+const PORT_MANAGER_UNIT_TEMPLATE = path.join(ROOT, 'packaging', 'systemd', 'madar-port-manager.service');
 const README = path.join(ROOT, 'README.md');
 const INSTALL_DOC = path.join(ROOT, 'docs', 'INSTALL.md');
 const RUNBOOK = path.join(ROOT, 'docs', 'PRODUCTION-DEPLOY-RUNBOOK.md');
@@ -125,6 +126,7 @@ function makeRepo(tmp: string): string {
   fs.mkdirSync(path.join(repo, 'deploy', 'certbot'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'workspaces'), { recursive: true });
   fs.copyFileSync(UNIT_TEMPLATE, path.join(repo, 'packaging', 'systemd', 'madar.service'));
+  fs.copyFileSync(PORT_MANAGER_UNIT_TEMPLATE, path.join(repo, 'packaging', 'systemd', 'madar-port-manager.service'));
   fs.copyFileSync(RENEW_SERVICE, path.join(repo, 'packaging', 'systemd', 'certbot-renew.service'));
   fs.copyFileSync(RENEW_TIMER, path.join(repo, 'packaging', 'systemd', 'certbot-renew.timer'));
   fs.writeFileSync(path.join(repo, 'scripts', 'install.sh'), '#!/usr/bin/env bash\n');

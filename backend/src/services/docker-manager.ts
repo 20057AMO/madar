@@ -33,7 +33,7 @@ import { parseCpu, parseMemory, sanitizeLimitsPatch, limitsEqual, isEmptyLimits,
 import { runSweep } from './workspace-janitor';
 import { WORKSPACE_LIFECYCLE_LOCK } from './janitor-core';
 import { isPortConflictError, PORTS_IN_USE_MESSAGE } from './port-conflict-core';
-import { resolveDashboardHostPort } from './server-port-core';
+import { HOST_PORT_MANAGER_PORT, resolveDashboardHostPort } from './server-port-core';
 import { withFileLockAsync } from './write-queue';
 import {
   createOpencodeSession,
@@ -339,6 +339,7 @@ export function reservedMadarPorts(): { port: number; label: string }[] {
     { port: Number(process.env.WSD_IDE_PORT) || 8100, label: 'the Madar VS Code service' },
     { port: Number(process.env.WSD_OPENCODE_PORT) || 4096, label: 'the Madar opencode web UI' },
     { port: Number(process.env.WSD_EMBED_PROXY_PORT) || 4097, label: 'the Madar embedded-surface proxy' },
+    { port: HOST_PORT_MANAGER_PORT, label: 'the Madar host port manager' },
   ];
 }
 

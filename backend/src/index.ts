@@ -82,7 +82,13 @@ import { signEmbedToken, verifyEmbedToken, EMBED_TOKEN_TTL_SEC } from './service
 import { probeEmbeddedPort } from './services/embedded-status-probe';
 import { getWorkspaceMount, publicMountInfo, startWorkspaceMountAudit, type WorkspaceMountInfo } from './services/workspaces-mount';
 import { detectIp } from './services/server-info';
-import { resolveDashboardHostPort, resolveServerPort, boundServerPort } from './services/server-port-core';
+import { HOST_PORT_MANAGER_PORT, resolveDashboardHostPort, resolveServerPort, boundServerPort } from './services/server-port-core';
+import {
+  getDashboardPortChange,
+  getDashboardPortManagerInfo,
+  PortManagerError,
+  startDashboardPortChange,
+} from './services/host-port-manager';
 import { getChatConfig, updateChatConfig, listModels, type ChatConfig } from './services/chat-config';
 import {
   listProviders,
@@ -1104,6 +1110,52 @@ app.delete('/api/users/me/avatar', userWriteLimiter, (req: any, res) => {
 });
 
 // ── Server info / networking ─────────────────────────────────
+function sendPortManagerError(res: any, error: unknown) {
+  if (error instanceof PortManagerError) {
+    return res.status(error.statusCode).json({
+      error: error.message,
+      message: error.statusCode === 503
+        ? 'Automatic port management is not available on this installation.'
+        : undefined,
+    });
+  }
+  return res.status(502).json({ error: 'Automatic port manager request failed' });
+}
+
+app.get('/api/server/port-change', requireAdmin, async (_req: any, res: any) => {
+  try {
+    res.json(await getDashboardPortManagerInfo());
+  } catch (error) {
+    sendPortManagerError(res, error);
+  }
+});
+
+app.post('/api/server/port-change', requireAdmin, userWriteLimiter, async (req: any, res: any) => {
+  const { port, expectedPort } = req.body ?? {};
+  if (!Number.isSafeInteger(port) || port < 1024 || port > 65535 || port === HOST_PORT_MANAGER_PORT || port === EMBED_PROXY_PORT) {
+    return res.status(400).json({ error: 'Invalid dashboard port' });
+  }
+  if (!Number.isSafeInteger(expectedPort) || expectedPort < 1024 || expectedPort > 65535) {
+    return res.status(400).json({ error: 'Invalid current dashboard port' });
+  }
+  if (expectedPort !== resolveDashboardHostPort(process.env.WSD_PORT)) {
+    return res.status(409).json({ error: 'stale_port' });
+  }
+  try {
+    res.status(202).json(await startDashboardPortChange(port, expectedPort));
+  } catch (error) {
+    sendPortManagerError(res, error);
+  }
+});
+
+app.get('/api/server/port-change/:operationId', requireAdmin, async (req: any, res: any) => {
+  try {
+    res.json(await getDashboardPortChange(String(req.params.operationId ?? '')));
+  } catch (error) {
+    sendPortManagerError(res, error);
+  }
+});
+
 app.get('/api/server/info', async (_req, res) => {
   const ips = detectIp();
   const host = await getHostInfo();

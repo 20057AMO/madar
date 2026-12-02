@@ -44,6 +44,9 @@ import {
   checkUpdates,
   getUpdatesLog,
   applyUpdates,
+  getDashboardPortChange,
+  getDashboardPortManagerInfo,
+  startDashboardPortChange,
   WEBHOOK_EVENTS,
   type BackupFile,
   type Webhook,
@@ -55,6 +58,8 @@ import {
   type ComponentStatus,
   type UpdatesStatus,
   type UpdatesLog,
+  type DashboardPortManagerInfo,
+  type DashboardPortOperation,
 } from '../api';
 import { PwMeter } from '../components/PwMeter';
 import { ReAuthModal } from '../components/ReAuthModal';
@@ -522,7 +527,13 @@ export function Settings() {
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const [dashboardPortDraft, setDashboardPortDraft] = useState('');
   const [portInfoError, setPortInfoError] = useState<string | null>(null);
-  const [portGuideMsg, setPortGuideMsg] = useState<Msg>(null);
+  const [portManagerInfo, setPortManagerInfo] = useState<DashboardPortManagerInfo | null>(null);
+  const [portManagerAvailable, setPortManagerAvailable] = useState<boolean | null>(null);
+  const [portOperation, setPortOperation] = useState<DashboardPortOperation | null>(null);
+  const [portOperationBusy, setPortOperationBusy] = useState(false);
+  const [portChangeConfirm, setPortChangeConfirm] = useState(false);
+  const [portChangeError, setPortChangeError] = useState<string | null>(null);
+  const [portStatusDisconnected, setPortStatusDisconnected] = useState(false);
 
   // ── Disk usage / storage metrics ──
   const [storage, setStorage] = useState<StorageMetrics | null>(null);
@@ -571,6 +582,62 @@ export function Settings() {
       });
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (!confirmedAdmin) return;
+    let cancelled = false;
+    getDashboardPortManagerInfo()
+      .then((info) => {
+        if (cancelled) return;
+        setPortManagerAvailable(true);
+        setPortManagerInfo(info);
+        if (info.latestOperation && info.latestOperation.status !== 'succeeded') {
+          setPortOperation(info.latestOperation);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPortManagerAvailable(false);
+      });
+    return () => { cancelled = true; };
+  }, [confirmedAdmin]);
+
+  useEffect(() => {
+    const operationId = portOperation?.id;
+    if (!operationId) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    const poll = async () => {
+      try {
+        const operation = await getDashboardPortChange(operationId);
+        if (cancelled) return;
+        setPortOperation(operation);
+        setPortStatusDisconnected(false);
+        if (operation.status === 'succeeded') {
+          if (portManagerInfo?.tls) {
+            setServerInfo((current) => current ? { ...current, dashboardHostPort: operation.targetPort } : current);
+            setDashboardPortDraft(String(operation.targetPort));
+          } else {
+            timer = window.setTimeout(() => {
+              const next = new URL(window.location.href);
+              next.port = String(operation.targetPort);
+              window.location.replace(next.href);
+            }, 1200);
+          }
+          return;
+        }
+        if (operation.status === 'failed') return;
+      } catch {
+        if (cancelled) return;
+        setPortStatusDisconnected(true);
+      }
+      timer = window.setTimeout(poll, 1500);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [portOperation?.id, portManagerInfo?.tls]);
 
   useEffect(() => {
     let cancelled = false;
@@ -797,16 +864,32 @@ export function Settings() {
     Number.isSafeInteger(dashboardPortNumber) &&
     dashboardPortNumber >= 1024 &&
     dashboardPortNumber <= 65535 &&
-    dashboardPortNumber !== serverInfo?.embeddedProxyPort;
+    dashboardPortNumber !== serverInfo?.embeddedProxyPort &&
+    dashboardPortNumber !== 48765;
   const dashboardPortChanged = dashboardPortValid && dashboardPortNumber !== serverInfo?.dashboardHostPort;
   const dashboardPortUnchanged = dashboardPortValid && !dashboardPortChanged;
 
-  const copyPortGuide = async (value: string) => {
+  const startPortChange = async () => {
+    if (!serverInfo || !dashboardPortChanged || portOperationBusy) return;
+    setPortOperationBusy(true);
+    setPortChangeError(null);
     try {
-      await navigator.clipboard.writeText(value);
-      setPortGuideMsg({ type: 'ok', text: t2('تم النسخ إلى الحافظة.', 'Copied to clipboard.') });
+      const operation = await startDashboardPortChange(dashboardPortNumber, serverInfo.dashboardHostPort);
+      setPortOperation(operation);
+      setPortChangeConfirm(false);
     } catch (err: any) {
-      setPortGuideMsg({ type: 'err', text: err.message || t2('تعذّر النسخ؛ انسخ النص يدويًا.', 'Could not copy; copy the text manually.') });
+      const code = err?.code || err?.message;
+      setPortChangeError(
+        code === 'port_in_use'
+          ? t2('المنفذ المطلوب مستخدم بالفعل على المضيف.', 'The requested port is already in use on the host.')
+          : code === 'stale_port'
+            ? t2('تغيّر المنفذ الحالي. أعد تحميل الإعدادات قبل المحاولة.', 'The current port changed. Reload Settings before trying again.')
+            : code === 'operation_in_progress'
+              ? t2('هناك تغيير منفذ جارٍ بالفعل.', 'A port change is already in progress.')
+              : err?.message || t2('تعذّر بدء تغيير المنفذ.', 'Could not start the port change.'),
+      );
+    } finally {
+      setPortOperationBusy(false);
     }
   };
 
@@ -1248,6 +1331,7 @@ export function Settings() {
                   max={65535}
                   step={1}
                   inputMode="numeric"
+                  disabled={portOperationBusy || ['queued', 'running', 'rolling_back'].includes(portOperation?.status ?? '')}
                   aria-invalid={dashboardPortDraft.length > 0 && !dashboardPortValid}
                   aria-describedby={dashboardPortDraft.length > 0 && !dashboardPortValid ? 'dashboard-port-error' : 'dashboard-port-help'}
                   value={dashboardPortDraft}
@@ -1255,25 +1339,31 @@ export function Settings() {
                 />
                 {dashboardPortDraft.length > 0 && !dashboardPortValid ? (
                   <div id="dashboard-port-error" class="login-error" role="alert">
-                    {dashboardPortNumber === serverInfo.embeddedProxyPort
-                      ? t2('هذا المنفذ مستخدم لوكيل VS Code وOpenCode.', 'This port is already used by the VS Code and OpenCode proxy.')
+                    {dashboardPortNumber === serverInfo.embeddedProxyPort || dashboardPortNumber === 48765
+                      ? t2('هذا المنفذ محجوز لخدمات Madar الداخلية.', 'This port is reserved for Madar internal services.')
                       : t2('أدخل رقمًا صحيحًا بين 1024 و65535.', 'Enter a whole number between 1024 and 65535.')}
                   </div>
                 ) : (
                   <div id="dashboard-port-help" class="port-value-help">
                     {t2(
-                      'اختر منفذًا غير مستخدم بين 1024 و65535. لا يمكن لهذه الصفحة معرفة إن كان تطبيق آخر يستخدمه على المضيف.',
-                      'Choose an unused port between 1024 and 65535. This page cannot check whether another host app is using it.',
+                      'اختر منفذًا غير محجوز بين 1024 و65535. سيفحص مدير المضيف توفره قبل تطبيق التغيير.',
+                      'Choose an unreserved port between 1024 and 65535. The host manager checks whether it is available before applying the change.',
                     )}
                   </div>
                 )}
               </div>
             </div>
-            {portGuideMsg && (
-              <div class={portGuideMsg.type === 'ok' ? 'chat-save-msg' : 'login-error'} style="margin-top:10px" role={portGuideMsg.type === 'ok' ? 'status' : 'alert'}>
-                {portGuideMsg.text}
+            {portManagerAvailable === false ? (
+              <div class="port-state port-state-neutral" role="status" style="margin-top:12px">
+                {t2(
+                  'التغيير التلقائي غير متاح في هذا التثبيت؛ لم يتم تعديل أي إعداد. يتطلب مدير المضيف الذي يثبّته Madar على Linux مع systemd.',
+                  'Automatic changes are unavailable on this installation; no settings were changed. The host manager is provisioned by Madar on Linux deployments using systemd.',
+                )}
               </div>
-            )}
+            ) : portManagerAvailable === null ? (
+              <div class="dim" role="status" style="margin-top:12px">{t2('جارٍ التحقق من مدير المضيف…', 'Checking host manager…')}</div>
+            ) : null}
+            {portChangeError && <div class="login-error" role="alert" style="margin-top:10px">{portChangeError}</div>}
             {dashboardPortUnchanged ? (
               <div class="port-state port-state-neutral" role="status">
                 {t2('هذا هو المنفذ الحالي؛ لا يوجد تغيير لتطبيقه.', 'This is already the active port. There is no change to apply.')}
@@ -1284,85 +1374,41 @@ export function Settings() {
                   <div>
                     <strong>{t2(`التغيير المقترح: ${dashboardPortNumber}`, `Proposed port: ${dashboardPortNumber}`)}</strong>
                     <p>{t2(
-                      'لم يُطبّق بعد. عدّل ملف .env على المضيف ثم أعد إنشاء الحاوية. ستنقطع اللوحة مؤقتًا؛ وبعدها استخدم المنفذ الجديد. يظل النشر محليًا فقط افتراضيًا.',
-                      'Not applied yet. Update the host .env file, then recreate the app container. The dashboard will be briefly unavailable; afterwards, use the new port. The host binding remains loopback-only by default.',
+                      'سيُحدّث Madar إعداد المضيف ويعيد إنشاء خدمة التطبيق فقط. ستنقطع اللوحة مؤقتًا، ويُعاد الإعداد تلقائيًا إذا فشل فحص الصحة.',
+                      'Madar will update the host setting and recreate only the app service. The dashboard will be briefly unavailable, and the previous setting is restored automatically if the health check fails.',
                     )}</p>
                   </div>
                 </div>
-
-                <div class="port-guide-steps">
-                  <div class="port-guide-step">
-                    <span class="port-step-number">1</span>
-                    <div class="port-step-content">
-                      <strong>{t2('حدّث إعداد المضيف', 'Update the host setting')}</strong>
-                      <p>{t2('أضف السطر أو حدّثه في ملف .env داخل مجلد تثبيت Madar.', 'Add or update this line in the .env file in your Madar install directory.')}</p>
-                      <div class="port-code-row">
-                        <code dir="ltr" class="mono">WSD_PORT={dashboardPortNumber}</code>
-                        <button class="btn-ghost sm" onClick={() => void copyPortGuide(`WSD_PORT=${dashboardPortNumber}`)}>
-                          {t2('نسخ السطر', 'Copy line')}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="port-guide-step">
-                    <span class="port-step-number">2</span>
-                    <div class="port-step-content">
-                      <strong>{t2('أعد إنشاء خدمة التطبيق', 'Recreate the app service')}</strong>
-                      <p>{t2('شغّل الأمر من مجلد تثبيت Madar على المضيف.', 'Run this command on the host from your Madar install directory.')}</p>
-                      <div class="port-code-row">
-                        <code dir="ltr" class="mono">docker compose up -d --force-recreate app</code>
-                        <button class="btn-ghost sm" onClick={() => void copyPortGuide('docker compose up -d --force-recreate app')}>
-                          {t2('نسخ الأمر', 'Copy command')}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="port-guide-step">
-                    <span class="port-step-number">3</span>
-                    <div class="port-step-content">
-                      <strong>{t2('تحقّق من عودة الخدمة', 'Verify the service is back')}</strong>
-                      <p>{t2('بعد اكتمال إعادة التشغيل، تحقّق من فحص الصحة المحلي.', 'After the restart completes, check the local health endpoint.')}</p>
-                      <div class="port-code-row">
-                        <code dir="ltr" class="mono">curl -fsS http://127.0.0.1:{dashboardPortNumber}/api/health</code>
-                        <button class="btn-ghost sm" onClick={() => void copyPortGuide(`curl -fsS http://127.0.0.1:${dashboardPortNumber}/api/health`)}>
-                          {t2('نسخ الأمر', 'Copy command')}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <details class="port-tls-details">
-                  <summary>{t2('أستخدم TLS مع Nginx — اعرض الخطوات الإضافية', 'Using TLS with Nginx — show additional steps')}</summary>
-                  <p class="settings-hint">
-                    {t2(
-                      'استخدم أمر Compose هذا بدل الأمر في الخطوة 2، ثم حدّث upstream في إعداد Nginx وأعد تحميله. يبقى عنوان HTTPS العام كما هو.',
-                      'Use this Compose command instead of the one in step 2, then update the Nginx upstream and reload it. Your public HTTPS address stays the same.',
-                    )}
-                  </p>
-                  <div class="port-code-row">
-                    <code dir="ltr" class="mono">docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --force-recreate app</code>
-                    <button class="btn-ghost sm" onClick={() => void copyPortGuide('docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --force-recreate app')}>
-                      {t2('نسخ الأمر', 'Copy command')}
-                    </button>
-                  </div>
-                  <div class="port-code-row">
-                    <code dir="ltr" class="mono">proxy_pass http://127.0.0.1:{dashboardPortNumber};</code>
-                    <button class="btn-ghost sm" onClick={() => void copyPortGuide(`proxy_pass http://127.0.0.1:${dashboardPortNumber};`)}>
-                      {t2('نسخ إعداد Nginx', 'Copy Nginx setting')}
-                    </button>
-                  </div>
-                  <div class="port-code-row">
-                    <code dir="ltr" class="mono">sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code>
-                    <button class="btn-ghost sm" onClick={() => void copyPortGuide('sudo nginx -t && sudo systemctl reload nginx')}>
-                      {t2('نسخ الأمر', 'Copy command')}
-                    </button>
-                  </div>
-                </details>
+                {portManagerAvailable && !['queued', 'running', 'rolling_back'].includes(portOperation?.status ?? '') && (
+                  <button class="btn-primary sm" onClick={() => { setPortChangeError(null); setPortChangeConfirm(true); }}>
+                    {t2('تطبيق تغيير المنفذ', 'Apply port change')}
+                  </button>
+                )}
               </div>
             ) : null}
+            {portOperation && (
+              <div class={`port-state ${portOperation.status === 'failed' ? 'port-state-pending' : 'port-state-neutral'}`} role={portOperation.status === 'failed' ? 'alert' : 'status'} style="margin-top:12px">
+                {['queued', 'running', 'rolling_back'].includes(portOperation.status) ? (
+                  <>
+                    <strong>{portOperation.status === 'rolling_back'
+                      ? t2('جارٍ استعادة المنفذ السابق…', 'Restoring the previous port…')
+                      : t2('جارٍ تغيير منفذ اللوحة…', 'Changing the dashboard port…')}</strong>
+                    <span>{portStatusDisconnected
+                      ? t2('جارٍ إعادة الاتصال أثناء إعادة تشغيل الخدمة.', 'Reconnecting while the app service restarts.')
+                      : t2(`المنفذ ${portOperation.previousPort} ← ${portOperation.targetPort}`, `Port ${portOperation.previousPort} → ${portOperation.targetPort}`)}</span>
+                  </>
+                ) : portOperation.status === 'succeeded' ? (
+                  <strong>{t2(`تم تغيير المنفذ إلى ${portOperation.targetPort}.`, `Dashboard port changed to ${portOperation.targetPort}.`)}</strong>
+                ) : (
+                  <div>
+                    <strong>{portOperation.errorCode === 'rollback_failed'
+                      ? t2('فشل التغيير والاستعادة التلقائية.', 'The change and automatic recovery both failed.')
+                      : t2('فشل تغيير المنفذ؛ أُعيد المنفذ السابق.', 'Port change failed; the previous port was restored.')}</strong>
+                    <p>{t2(`رمز الحالة: ${portOperation.errorCode || 'unknown'}`, `Status code: ${portOperation.errorCode || 'unknown'}`)}</p>
+                  </div>
+                )}
+              </div>
+            )}
           </>
         ) : portInfoError ? (
           <div class="login-error" role="alert">{portInfoError}</div>
@@ -1770,6 +1816,20 @@ export function Settings() {
         loading={whDeleting}
         onConfirm={whConfirmDelete}
         onCancel={() => setWhDelete(null)}
+      />
+
+      <ConfirmModal
+        open={portChangeConfirm}
+        title={t2(`تغيير منفذ اللوحة إلى ${dashboardPortNumber}؟`, `Change the dashboard port to ${dashboardPortNumber}?`)}
+        message={t2(
+          'ستتوقف اللوحة مؤقتًا أثناء إعادة إنشاء خدمة التطبيق. لن تتغير بياناتك أو المشاريع، وسيعيد Madar المنفذ السابق تلقائيًا إذا فشل فحص الصحة.',
+          'The dashboard will be briefly unavailable while the app service is recreated. Your data and projects are not changed, and Madar automatically restores the previous port if the health check fails.',
+        )}
+        confirmLabel={t2('تأكيد التغيير', 'Confirm change')}
+        loading={portOperationBusy}
+        error={portChangeError}
+        onConfirm={startPortChange}
+        onCancel={() => { if (!portOperationBusy) setPortChangeConfirm(false); }}
       />
 
       {/* Update confirm modal — names the exact component + target version */}

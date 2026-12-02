@@ -15,6 +15,7 @@ services:
       # Host-side published dashboard port; the app always listens on 3000
       # inside the container.
       WSD_PORT: ${WSD_PORT:-3000}
+      WSD_PORT_MANAGER_TOKEN: ${WSD_PORT_MANAGER_TOKEN:-}
       HOST: 0.0.0.0
       WSD_PROJECTS_DIR: /workspaces
       # OPTIONAL host-side absolute path of ./workspaces, used as the bind source

@@ -289,6 +289,34 @@ export interface ServerInfo {
   timestamp: string;
 }
 
+export type DashboardPortOperationStatus = 'queued' | 'running' | 'rolling_back' | 'succeeded' | 'failed';
+
+export interface DashboardPortOperation {
+  id: string;
+  status: DashboardPortOperationStatus;
+  stage: string;
+  previousPort: number;
+  targetPort: number;
+  errorCode: string | null;
+  updatedAt: string;
+}
+
+export interface DashboardPortManagerInfo {
+  available: true;
+  tls: boolean;
+  latestOperation: DashboardPortOperation | null;
+}
+
+export const getDashboardPortManagerInfo = () =>
+  api<DashboardPortManagerInfo>('/api/server/port-change');
+export const startDashboardPortChange = (port: number, expectedPort: number) =>
+  api<DashboardPortOperation>('/api/server/port-change', {
+    method: 'POST',
+    body: JSON.stringify({ port, expectedPort }),
+  });
+export const getDashboardPortChange = (operationId: string) =>
+  api<DashboardPortOperation>(`/api/server/port-change/${encodeURIComponent(operationId)}`);
+
 export interface IdeStatus {
   running: boolean;
   port: number;

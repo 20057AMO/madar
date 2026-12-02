@@ -351,6 +351,7 @@ python backend/tests/e2e/reviews_ui.py
 | Item | Value |
 |------|-------|
 | Dashboard / API | host publish `WSD_PORT` (default `3000`) → container `PORT=3000` |
+| Host port manager | `48765` on the Docker bridge gateway only; not published by Compose |
 | Embedded-surface proxy (the ONLY route to the IDE / opencode) | `4097` (`WSD_EMBED_PROXY_PORT`), editor+ `madar_embed` cookie |
 | Production public listeners | nginx on the host: `80` (ACME challenge → HTTPS redirect), `443` (dashboard/API), `4097` (embedded proxy TLS) |
 | Production app bind | `127.0.0.1:$WSD_PORT` (default `3000`) → container `3000`, plus `127.0.0.1:4097` via `docker-compose.prod-tls.yml` |
@@ -380,6 +381,7 @@ public                 nginx (host)                     app container (loopback 
 ```
 
 - `WSD_PORT` (default `3000`) carries the authenticated dashboard/API and the JWT sent from `localStorage`; the app listens internally on `PORT=3000`.
+- On supported systemd installs, the host-side port manager accepts authenticated requests from the app container over the Docker bridge. It updates `.env`, recreates only `app`, verifies health, and updates/reloads the generated Nginx upstream for TLS installs; `48765` is reserved and never a public listener.
 - `:4097` is the **only** route to code-server and opencode. The raw `8100`/`4096` publishes are gone; both upstreams bind to `127.0.0.1` inside the app container and have no address on any Docker network.
 - `WSD_TRUSTED_PROXIES` belongs **only** in the production override. The base compose publishes `WSD_PORT` (default `3000`) / `4097` on `127.0.0.1` (`WSD_EMBEDDED_PUBLISH_HOST`, default `127.0.0.1`), so do not combine a `0.0.0.0` publish with proxy trust; a startup warning fires when trust is enabled while the publish host is `0.0.0.0`.
 - Serve the two surfaces by **port, not path prefix**: `madar_embed` is host-scoped (cookies ignore ports), and opencode serves absolute `/assets/…` URLs so it owns the origin root.

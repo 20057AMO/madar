@@ -66,6 +66,7 @@ END { if (!found) print "3000" }
 ')
 [[ "$dashboard_port" =~ ^[0-9]+$ ]] && (( dashboard_port >= 1024 && dashboard_port <= 65535 )) || die "effective WSD_PORT must be an integer from 1024 to 65535"
 [[ "$dashboard_port" != "4097" ]] || die "WSD_PORT must differ from the embedded proxy port 4097"
+[[ "$dashboard_port" != "48765" ]] || die "WSD_PORT must differ from the host-side port manager port 48765"
 
 if ! report=$(printf '%s\n' "$cfg" | awk -v dashboard_port="$dashboard_port" '
 function unquote(s) { gsub(/^["\047]|["\047]$/, "", s); return s }

@@ -16,7 +16,7 @@ import {
 describe('resolveDashboardHostPort', () => {
   test('missing or invalid values keep the dashboard publish default', () => {
     assert.strictEqual(resolveDashboardHostPort(undefined), DEFAULT_DASHBOARD_HOST_PORT);
-    for (const junk of ['', ' ', '0', '80', '1023', '65536', '-1', '1.5', 'abc', '1e3']) {
+    for (const junk of ['', ' ', '0', '80', '1023', '48765', '65536', '-1', '1.5', 'abc', '1e3']) {
       assert.strictEqual(resolveDashboardHostPort(junk), DEFAULT_DASHBOARD_HOST_PORT, `WSD_PORT=${junk}`);
     }
   });
