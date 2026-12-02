@@ -798,6 +798,8 @@ export function Settings() {
     dashboardPortNumber >= 1024 &&
     dashboardPortNumber <= 65535 &&
     dashboardPortNumber !== serverInfo?.embeddedProxyPort;
+  const dashboardPortChanged = dashboardPortValid && dashboardPortNumber !== serverInfo?.dashboardHostPort;
+  const dashboardPortUnchanged = dashboardPortValid && !dashboardPortChanged;
 
   const copyPortGuide = async (value: string) => {
     try {
@@ -1228,21 +1230,16 @@ export function Settings() {
             'Configure the host-published port for the dashboard and API. The app still listens on port 3000 inside the container.',
           )}
         />
-        <p class="settings-hint" style="margin-top:0">
-          {t2(
-            'لا يمكن للحاوية تغيير ربط Docker بنفسها؛ هذه الواجهة تولّد الإعدادات فقط ولا تطبّق التغيير. حدّث .env على المضيف ثم أعد إنشاء خدمة app. عند استخدام TLS، يبقى عنوان HTTPS العام كما هو، لكن يجب تحديث upstream الخاص بـ nginx.',
-            'Docker port bindings cannot be changed from inside the container. This panel generates the configuration but does not apply it. Update the host .env and recreate the app service. With TLS, the public HTTPS address stays the same, but nginx’s upstream must also be updated.',
-          )}
-        </p>
         {serverInfo ? (
           <>
-            <div class="set-grid2">
-              <div>
+            <div class="port-editor-grid">
+              <div class="port-value-card">
                 <span class="field-label">{t2('المنفذ المنشور حاليًا', 'Current published port')}</span>
-                <div><code class="mono">{serverInfo.dashboardHostPort}</code></div>
+                <strong class="port-value mono">{serverInfo.dashboardHostPort}</strong>
+                <span class="port-value-help">{t2('منفذ التطبيق داخل الحاوية يبقى 3000.', 'The app continues to listen on port 3000 inside the container.')}</span>
               </div>
-              <div>
-                <label class="field-label" for="dashboard-host-port">{t2('المنفذ الجديد', 'New host port')}</label>
+              <div class="port-input-card">
+                <label class="field-label" for="dashboard-host-port">{t2('المنفذ المطلوب', 'Port you want to use')}</label>
                 <input
                   id="dashboard-host-port"
                   class="modern-input"
@@ -1250,51 +1247,122 @@ export function Settings() {
                   min={1024}
                   max={65535}
                   step={1}
+                  inputMode="numeric"
+                  aria-invalid={dashboardPortDraft.length > 0 && !dashboardPortValid}
+                  aria-describedby={dashboardPortDraft.length > 0 && !dashboardPortValid ? 'dashboard-port-error' : 'dashboard-port-help'}
                   value={dashboardPortDraft}
                   onInput={(e: any) => setDashboardPortDraft(e.currentTarget.value)}
                 />
-                {!dashboardPortValid && (
-                  <div class="login-error" role="alert" style="margin-top:6px">
+                {dashboardPortDraft.length > 0 && !dashboardPortValid ? (
+                  <div id="dashboard-port-error" class="login-error" role="alert">
                     {dashboardPortNumber === serverInfo.embeddedProxyPort
                       ? t2('هذا المنفذ مستخدم لوكيل VS Code وOpenCode.', 'This port is already used by the VS Code and OpenCode proxy.')
                       : t2('أدخل رقمًا صحيحًا بين 1024 و65535.', 'Enter a whole number between 1024 and 65535.')}
+                  </div>
+                ) : (
+                  <div id="dashboard-port-help" class="port-value-help">
+                    {t2(
+                      'اختر منفذًا غير مستخدم بين 1024 و65535. لا يمكن لهذه الصفحة معرفة إن كان تطبيق آخر يستخدمه على المضيف.',
+                      'Choose an unused port between 1024 and 65535. This page cannot check whether another host app is using it.',
+                    )}
                   </div>
                 )}
               </div>
             </div>
             {portGuideMsg && (
-              <div class={portGuideMsg.type === 'ok' ? 'chat-save-msg' : 'login-error'} style="margin-top:8px" role={portGuideMsg.type === 'ok' ? 'status' : 'alert'}>
+              <div class={portGuideMsg.type === 'ok' ? 'chat-save-msg' : 'login-error'} style="margin-top:10px" role={portGuideMsg.type === 'ok' ? 'status' : 'alert'}>
                 {portGuideMsg.text}
               </div>
             )}
-            <div style="margin-top:14px">
-              <div class="set-caption">{t2('1. أضف هذا السطر إلى ملف .env على المضيف', '1. Set this line in the host .env file')}</div>
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                <code class="mono">WSD_PORT={dashboardPortValid ? dashboardPortNumber : '—'}</code>
-                <button class="btn-ghost sm" onClick={() => void copyPortGuide(`WSD_PORT=${dashboardPortNumber}`)} disabled={!dashboardPortValid}>
-                  {t2('نسخ السطر', 'Copy setting')}
-                </button>
+            {dashboardPortUnchanged ? (
+              <div class="port-state port-state-neutral" role="status">
+                {t2('هذا هو المنفذ الحالي؛ لا يوجد تغيير لتطبيقه.', 'This is already the active port. There is no change to apply.')}
               </div>
-              <div class="set-caption" style="margin-top:12px">{t2('2. من مجلد تثبيت Madar، أعد إنشاء خدمة التطبيق', '2. From the Madar install directory, recreate the app service')}</div>
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                <code class="mono">docker compose up -d --force-recreate app</code>
-                <button class="btn-ghost sm" onClick={() => void copyPortGuide('docker compose up -d --force-recreate app')}>
-                  {t2('نسخ الأمر', 'Copy command')}
-                </button>
+            ) : dashboardPortChanged ? (
+              <div class="port-change-guide">
+                <div class="port-state port-state-pending">
+                  <div>
+                    <strong>{t2(`التغيير المقترح: ${dashboardPortNumber}`, `Proposed port: ${dashboardPortNumber}`)}</strong>
+                    <p>{t2(
+                      'لم يُطبّق بعد. عدّل ملف .env على المضيف ثم أعد إنشاء الحاوية. ستنقطع اللوحة مؤقتًا؛ وبعدها استخدم المنفذ الجديد. يظل النشر محليًا فقط افتراضيًا.',
+                      'Not applied yet. Update the host .env file, then recreate the app container. The dashboard will be briefly unavailable; afterwards, use the new port. The host binding remains loopback-only by default.',
+                    )}</p>
+                  </div>
+                </div>
+
+                <div class="port-guide-steps">
+                  <div class="port-guide-step">
+                    <span class="port-step-number">1</span>
+                    <div class="port-step-content">
+                      <strong>{t2('حدّث إعداد المضيف', 'Update the host setting')}</strong>
+                      <p>{t2('أضف السطر أو حدّثه في ملف .env داخل مجلد تثبيت Madar.', 'Add or update this line in the .env file in your Madar install directory.')}</p>
+                      <div class="port-code-row">
+                        <code dir="ltr" class="mono">WSD_PORT={dashboardPortNumber}</code>
+                        <button class="btn-ghost sm" onClick={() => void copyPortGuide(`WSD_PORT=${dashboardPortNumber}`)}>
+                          {t2('نسخ السطر', 'Copy line')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="port-guide-step">
+                    <span class="port-step-number">2</span>
+                    <div class="port-step-content">
+                      <strong>{t2('أعد إنشاء خدمة التطبيق', 'Recreate the app service')}</strong>
+                      <p>{t2('شغّل الأمر من مجلد تثبيت Madar على المضيف.', 'Run this command on the host from your Madar install directory.')}</p>
+                      <div class="port-code-row">
+                        <code dir="ltr" class="mono">docker compose up -d --force-recreate app</code>
+                        <button class="btn-ghost sm" onClick={() => void copyPortGuide('docker compose up -d --force-recreate app')}>
+                          {t2('نسخ الأمر', 'Copy command')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="port-guide-step">
+                    <span class="port-step-number">3</span>
+                    <div class="port-step-content">
+                      <strong>{t2('تحقّق من عودة الخدمة', 'Verify the service is back')}</strong>
+                      <p>{t2('بعد اكتمال إعادة التشغيل، تحقّق من فحص الصحة المحلي.', 'After the restart completes, check the local health endpoint.')}</p>
+                      <div class="port-code-row">
+                        <code dir="ltr" class="mono">curl -fsS http://127.0.0.1:{dashboardPortNumber}/api/health</code>
+                        <button class="btn-ghost sm" onClick={() => void copyPortGuide(`curl -fsS http://127.0.0.1:${dashboardPortNumber}/api/health`)}>
+                          {t2('نسخ الأمر', 'Copy command')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <details class="port-tls-details">
+                  <summary>{t2('أستخدم TLS مع Nginx — اعرض الخطوات الإضافية', 'Using TLS with Nginx — show additional steps')}</summary>
+                  <p class="settings-hint">
+                    {t2(
+                      'استخدم أمر Compose هذا بدل الأمر في الخطوة 2، ثم حدّث upstream في إعداد Nginx وأعد تحميله. يبقى عنوان HTTPS العام كما هو.',
+                      'Use this Compose command instead of the one in step 2, then update the Nginx upstream and reload it. Your public HTTPS address stays the same.',
+                    )}
+                  </p>
+                  <div class="port-code-row">
+                    <code dir="ltr" class="mono">docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --force-recreate app</code>
+                    <button class="btn-ghost sm" onClick={() => void copyPortGuide('docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --force-recreate app')}>
+                      {t2('نسخ الأمر', 'Copy command')}
+                    </button>
+                  </div>
+                  <div class="port-code-row">
+                    <code dir="ltr" class="mono">proxy_pass http://127.0.0.1:{dashboardPortNumber};</code>
+                    <button class="btn-ghost sm" onClick={() => void copyPortGuide(`proxy_pass http://127.0.0.1:${dashboardPortNumber};`)}>
+                      {t2('نسخ إعداد Nginx', 'Copy Nginx setting')}
+                    </button>
+                  </div>
+                  <div class="port-code-row">
+                    <code dir="ltr" class="mono">sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code>
+                    <button class="btn-ghost sm" onClick={() => void copyPortGuide('sudo nginx -t && sudo systemctl reload nginx')}>
+                      {t2('نسخ الأمر', 'Copy command')}
+                    </button>
+                  </div>
+                </details>
               </div>
-              <div class="set-caption" style="margin-top:12px">{t2('لتركيب الإنتاج مع TLS', 'For a production TLS installation')}</div>
-              <p class="settings-hint" style="margin:4px 0">
-                {t2('استخدم أمر Compose التالي، ثم غيّر سطر proxy_pass في إعداد Madar لدى nginx إلى المنفذ الجديد وأعد تحميله.', 'Use this Compose command, then change Madar’s proxy_pass line in nginx to the new port and reload nginx.')}
-              </p>
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                <code class="mono">docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --force-recreate app</code>
-                <button class="btn-ghost sm" onClick={() => void copyPortGuide('docker compose -f docker-compose.yml -f docker-compose.prod-tls.yml up -d --force-recreate app')}>
-                  {t2('نسخ أمر الإنتاج', 'Copy production command')}
-                </button>
-              </div>
-              <div style="margin-top:8px"><code class="mono">proxy_pass http://127.0.0.1:{dashboardPortValid ? dashboardPortNumber : '—'};</code></div>
-              <div style="margin-top:6px"><code class="mono">sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code></div>
-            </div>
+            ) : null}
           </>
         ) : portInfoError ? (
           <div class="login-error" role="alert">{portInfoError}</div>
