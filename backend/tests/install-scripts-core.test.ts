@@ -306,7 +306,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
         result.status, 1,
         `${path.basename(script)}: ${formatBashFacts(result, timedOutOnce)}`,
       );
-      assert.match(result.stderr, /خيار غير معروف/);
+      assert.match(result.stderr, script === INSTALL ? /Unknown option/ : /خيار غير معروف/);
       assert.strictEqual(result.stdout, '');
     }
   });
@@ -373,9 +373,9 @@ describe('Madar install/uninstall scripts (offline)', () => {
         fs.writeFileSync(log, '');
         const result = runStubbed(INSTALL, ['--dir', toBashPath(repo)], tmp, log, { statOutput: c.statOutput });
         assert.strictEqual(result.status, 1, `${c.label}: ${result.stdout}`);
-        assert.match(result.stderr, /المسار غير آمن لوحدة systemd التي تعمل كـroot/, c.label);
+        assert.match(result.stderr, /Unsafe path for a systemd unit running as root/, c.label);
         assert.match(result.stderr, c.detail, c.label);
-        assert.match(result.stderr, /رفض تثبيت\/تفعيل وحدة systemd بسبب مسار تثبيت غير آمن\./, c.label);
+        assert.match(result.stderr, /Refused to install\/enable the systemd unit because the install path is unsafe\./, c.label);
         const calls = logLines(log);
         assert.ok(calls.some((line) => line.startsWith('stat -c %u %a ')), `${c.label}: the directory guard was never reached`);
         assert.ok(!hasComposeUp(calls), `${c.label}: compose ran despite the unsafe directory`);
@@ -405,7 +405,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
       fs.writeFileSync(log, '');
       const second = runStubbed(INSTALL, ['--dir', toBashPath(repo)], tmp, log);
       assert.strictEqual(second.status, 0, `${second.stderr}\n${second.stdout}`);
-      assert.match(second.stdout, /ملف \.env موجود؛ لم يتم تغييره/);
+      assert.match(second.stdout, /\.env already exists; it was not modified\./);
       assert.strictEqual(sha256(envFile), before, 'a repeat install rewrote .env');
       assert.match(fs.readFileSync(envFile, 'utf8'), /MADAR_TEST_SENTINEL=keep-me/);
 
@@ -413,7 +413,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
       assert.match(INSTALL_SRC, /env_has_trusted_proxy_assignment\(\)\s*\{\s*local file="\$1"/);
       assert.ok(INSTALL_SRC.includes("grep -Eq '^[[:space:]]*(export[[:space:]]+)?(WSD_TRUSTED_PROXIES|WSD_TRUST_PROXY)[[:space:]]*=' \"$file\""));
       assert.match(INSTALL_SRC, /if \(\( PROD_TLS \)\) && env_has_trusted_proxy_assignment "\$PWD\/\.env"; then/);
-      assert.match(INSTALL_SRC, /لا تضبط WSD_TRUSTED_PROXIES أو WSD_TRUST_PROXY في \.env/);
+      assert.match(INSTALL_SRC, /Do not set WSD_TRUSTED_PROXIES or WSD_TRUST_PROXY in \.env/);
       assert.doesNotMatch(INSTALL_SRC, /^[[:space:]]*(?:export[[:space:]]+)?(?:WSD_TRUSTED_PROXIES|WSD_TRUST_PROXY)[[:space:]]*=/m);
     });
   });
@@ -429,8 +429,8 @@ describe('Madar install/uninstall scripts (offline)', () => {
       fs.writeFileSync(log, '');
       const result = runStubbed(INSTALL, ['--dir', toBashPath(repo)], tmp, log, { dirty: true });
       assert.strictEqual(result.status, 1, result.stdout);
-      assert.match(result.stderr, /تغييرات غير محفوظة/);
-      assert.match(result.stderr, /لم يُنفَّذ أي أمر Compose/);
+      assert.match(result.stderr, /uncommitted changes/);
+      assert.match(result.stderr, /no Compose command was executed/);
 
       const calls = logLines(log);
       assert.ok(calls.some((line) => line.includes('status --porcelain')), 'the dirty-check stub was not reached');
@@ -457,7 +457,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
     });
   });
 
-  test('missing real systemd is warned about in Arabic and skips only the boot unit', (t) => {
+  test('missing real systemd is warned about and skips only the boot unit', (t) => {
     if (!bashAvailable()) {
       t.skip('bash is not available on this host');
       return;
@@ -470,7 +470,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
         env: { MADAR_SYSTEMD_PID1_DIR: toBashPath(path.join(tmp, 'no-systemd-here')) },
       });
       assert.strictEqual(result.status, 0, `${result.stderr}\n${result.stdout}`);
-      assert.match(result.stderr, /لم يتم اكتشاف systemd كعملية رقم 1/);
+      assert.match(result.stderr, /systemd was not detected as PID 1/);
       assert.ok(hasComposeUp(logLines(log)), 'Madar itself was not installed');
       assert.ok(!fs.existsSync(path.join(tmp, 'madar.service.stubbed.service')), 'a boot unit was installed without systemd');
     });
@@ -518,7 +518,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
       const hostile = 'https://evil.example/attacker/madar.git';
       const result = runStubbed(INSTALL, ['--dir', toBashPath(repo)], tmp, log, { origin: hostile });
       assert.strictEqual(result.status, 1, result.stdout);
-      assert.match(result.stderr, /النسخة الرسمية 20057AMO\/madar/);
+      assert.match(result.stderr, /not the official 20057AMO\/madar repository/);
       assert.ok(!result.stderr.includes('evil.example'), 'raw remote URL leaked into the refusal');
       assert.ok(!hasComposeUp(logLines(log)), 'compose ran before the origin check');
     });
@@ -536,13 +536,13 @@ describe('Madar install/uninstall scripts (offline)', () => {
       const bad = `${toBashPath(repo)}\nrm -rf /`;
       const viaArg = runStubbed(INSTALL, ['--dir', bad], tmp, log);
       assert.strictEqual(viaArg.status, 1, viaArg.stdout);
-      assert.match(viaArg.stderr, /أحرف تحكم/);
+      assert.match(viaArg.stderr, /control characters/);
       assert.strictEqual(logLines(log).length, 0, 'a control-char path reached the stubs');
 
       fs.writeFileSync(log, '');
       const viaEnv = runStubbed(INSTALL, [], tmp, log, { env: { MADAR_DIR: bad } });
       assert.strictEqual(viaEnv.status, 1, viaEnv.stdout);
-      assert.match(viaEnv.stderr, /أحرف تحكم/);
+      assert.match(viaEnv.stderr, /control characters/);
       assert.strictEqual(logLines(log).length, 0, 'a control-char MADAR_DIR reached the stubs');
     });
   });
@@ -560,7 +560,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
       fs.writeFileSync(path.join(tmp, 'systemd-unit', 'madar.service'), '[Service]\nWorkingDirectory=/some/other/madar\n');
       const result = runStubbed(INSTALL, ['--dir', toBashPath(repo)], tmp, log);
       assert.strictEqual(result.status, 1, result.stdout);
-      assert.match(result.stderr, /وحدة واحدة فقط على كل مضيف|مسار تثبيت آخر/);
+      assert.match(result.stderr, /only one Madar installation is allowed per host|a different install path/);
       assert.ok(!hasComposeUp(logLines(log)), 'compose ran despite the collision');
     });
   });
@@ -598,7 +598,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
       fs.mkdirSync(path.join(repo, '.env'));
       const result = runStubbed(INSTALL, ['--dir', toBashPath(repo)], tmp, log);
       assert.strictEqual(result.status, 1, result.stdout);
-      assert.match(result.stderr, /ليس ملفًا عاديًا/);
+      assert.match(result.stderr, /is not a regular file/);
       assert.ok(!hasComposeUp(logLines(log)), 'compose ran with a .env directory');
     });
   });
@@ -622,7 +622,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
       fs.writeFileSync(log, '');
       const result = runStubbed(INSTALL, ['--dir', toBashPath(repo)], tmp, log);
       assert.strictEqual(result.status, 1, result.stdout);
-      assert.match(result.stderr, /ليس ملفًا عاديًا/);
+      assert.match(result.stderr, /is not a regular file/);
       assert.ok(fs.lstatSync(envPath).isSymbolicLink(), 'the guard replaced the symlink');
       assert.ok(!fs.existsSync(target), 'the guard wrote through the dangling symlink');
       assert.ok(!hasComposeUp(logLines(log)), 'compose ran with a dangling .env symlink');
@@ -645,7 +645,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
         busyPort: '4321',
       });
       assert.strictEqual(result.status, 1, result.stdout);
-      assert.match(result.stderr, /المنفذ 4321 مستخدم بالفعل/);
+      assert.match(result.stderr, /Port 4321 is already in use/);
       assert.ok(!hasComposeUp(logLines(log)), 'compose ran on a busy effective port');
     });
   });
@@ -665,7 +665,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
         busyPort: '8080',
       });
       assert.strictEqual(result.status, 1, result.stdout);
-      assert.match(result.stderr, /المنفذ 8080 مستخدم بالفعل/);
+      assert.match(result.stderr, /Port 8080 is already in use/);
       assert.ok(!hasComposeUp(logLines(log)), 'compose ran on a busy dashboard host port');
     });
   });
@@ -685,7 +685,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
         busyPort: '4097',
       });
       assert.strictEqual(result.status, 1, result.stdout);
-      assert.match(result.stderr, /المنفذ 4097 مستخدم بالفعل/);
+      assert.match(result.stderr, /Port 4097 is already in use/);
     });
   });
 
@@ -917,7 +917,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
       assert.ok(finalConf.includes(`root ${toBashPath(path.join(tmp, 'webroot'))};`));
       assert.doesNotMatch(finalConf, /madar\.example\.com/);
 
-      assert.match(result.stdout, /اللوحة: https:\/\/madar\.example\.test/);
+      assert.match(result.stdout, /Dashboard: https:\/\/madar\.example\.test/);
       assert.match(result.stdout, /https:\/\/madar\.example\.test:4097/);
       assert.ok(result.stdout.includes('203.0.113.10:4097'), 'the public TLS port was not reported');
       assert.ok(result.stdout.includes('http://127.0.0.1:8081/api/health'), 'health polling ignored the effective WSD_PORT');
@@ -956,31 +956,31 @@ describe('Madar install/uninstall scripts (offline)', () => {
     }
     const valid = ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '203.0.113.10'];
     const cases = [
-      { label: 'missing domain', args: ['--prod-tls', '--email', 'admin@madar.example.test', '--lan-ip', '203.0.113.10'], error: /قيمة --domain غير صالحة/ },
-      { label: 'placeholder domain', args: ['--prod-tls', '--domain', 'madar.example.com', '--email', 'admin@madar.example.test', '--lan-ip', '203.0.113.10'], error: /قيمة --domain غير صالحة/ },
-      { label: 'placeholder email', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.com', '--lan-ip', '203.0.113.10'], error: /قيمة --email غير صالحة/ },
-      { label: 'loopback LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '127.0.0.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'zero-network LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '0.0.0.0'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'RFC1918 10/8 LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '10.0.0.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'leading-zero RFC1918 10/8 LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '010.0.0.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'RFC1918 172.16/12 lower edge LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '172.16.0.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'RFC1918 172.16/12 upper edge LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '172.31.255.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'leading-zero RFC1918 172.16/12 lower edge LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '172.016.0.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'leading-zero RFC1918 172.16/12 upper edge LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '172.031.255.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'RFC1918 192.168/16 LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '192.168.0.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'leading-zero RFC1918 192.168/16 LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '192.168.001.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'link-local LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '169.254.1.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'CGNAT LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '100.64.0.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'multicast LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '224.0.0.1'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'out-of-range octet LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '1.2.3.256'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'three-octet LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '10.0.0'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'five-octet LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '1.2.3.4.5'], error: /تعذّر تحديد عنوان IPv4 عام صالح/ },
-      { label: 'explicit trusted proxies in .env', args: valid, envFile: 'WSD_TRUSTED_PROXIES=loopback\n', error: /لا تضبط WSD_TRUSTED_PROXIES أو WSD_TRUST_PROXY في \.env/ },
-      { label: 'empty trusted proxies in .env', args: valid, envFile: 'WSD_TRUSTED_PROXIES=\n', error: /لا تضبط WSD_TRUSTED_PROXIES أو WSD_TRUST_PROXY في \.env/ },
-      { label: 'legacy trusted proxy alias in .env', args: valid, envFile: 'WSD_TRUST_PROXY=1\n', error: /لا تضبط WSD_TRUSTED_PROXIES أو WSD_TRUST_PROXY في \.env/ },
-      { label: 'disabled legacy trusted proxy alias in .env', args: valid, envFile: 'WSD_TRUST_PROXY=0\n', error: /لا تضبط WSD_TRUSTED_PROXIES أو WSD_TRUST_PROXY في \.env/ },
-      { label: 'non-root', args: valid, root: false, error: /يحتاج صلاحيات root/ },
-      { label: '--no-systemd', args: [...valid, '--no-systemd'], error: /الوضع --prod-tls يحتاج systemd/ },
+      { label: 'missing domain', args: ['--prod-tls', '--email', 'admin@madar.example.test', '--lan-ip', '203.0.113.10'], error: /The --domain value is invalid/ },
+      { label: 'placeholder domain', args: ['--prod-tls', '--domain', 'madar.example.com', '--email', 'admin@madar.example.test', '--lan-ip', '203.0.113.10'], error: /The --domain value is invalid/ },
+      { label: 'placeholder email', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.com', '--lan-ip', '203.0.113.10'], error: /The --email value is invalid/ },
+      { label: 'loopback LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '127.0.0.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'zero-network LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '0.0.0.0'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'RFC1918 10/8 LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '10.0.0.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'leading-zero RFC1918 10/8 LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '010.0.0.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'RFC1918 172.16/12 lower edge LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '172.16.0.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'RFC1918 172.16/12 upper edge LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '172.31.255.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'leading-zero RFC1918 172.16/12 lower edge LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '172.016.0.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'leading-zero RFC1918 172.16/12 upper edge LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '172.031.255.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'RFC1918 192.168/16 LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '192.168.0.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'leading-zero RFC1918 192.168/16 LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '192.168.001.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'link-local LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '169.254.1.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'CGNAT LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '100.64.0.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'multicast LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '224.0.0.1'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'out-of-range octet LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '1.2.3.256'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'three-octet LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '10.0.0'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'five-octet LAN IP', args: ['--prod-tls', '--domain', 'madar.example.test', '--email', 'admin@madar.example.test', '--lan-ip', '1.2.3.4.5'], error: /Could not determine a valid public IPv4 address/ },
+      { label: 'explicit trusted proxies in .env', args: valid, envFile: 'WSD_TRUSTED_PROXIES=loopback\n', error: /Do not set WSD_TRUSTED_PROXIES or WSD_TRUST_PROXY in \.env/ },
+      { label: 'empty trusted proxies in .env', args: valid, envFile: 'WSD_TRUSTED_PROXIES=\n', error: /Do not set WSD_TRUSTED_PROXIES or WSD_TRUST_PROXY in \.env/ },
+      { label: 'legacy trusted proxy alias in .env', args: valid, envFile: 'WSD_TRUST_PROXY=1\n', error: /Do not set WSD_TRUSTED_PROXIES or WSD_TRUST_PROXY in \.env/ },
+      { label: 'disabled legacy trusted proxy alias in .env', args: valid, envFile: 'WSD_TRUST_PROXY=0\n', error: /Do not set WSD_TRUSTED_PROXIES or WSD_TRUST_PROXY in \.env/ },
+      { label: 'non-root', args: valid, root: false, error: /requires root privileges/ },
+      { label: '--no-systemd', args: [...valid, '--no-systemd'], error: /--prod-tls mode requires systemd/ },
     ];
     for (const c of cases) {
       withTemp((tmp) => {
@@ -1021,7 +1021,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
         { root: true, env: prodEnv(tmp) },
       );
       assert.strictEqual(result.status, 0, `${result.stderr}\n${result.stdout}`);
-      assert.doesNotMatch(result.stderr, /لا تضبط WSD_TRUSTED_PROXIES أو WSD_TRUST_PROXY في \.env/);
+      assert.doesNotMatch(result.stderr, /Do not set WSD_TRUSTED_PROXIES or WSD_TRUST_PROXY in \.env/);
       assert.strictEqual(fs.readFileSync(envFile, 'utf8'), envBody, 'a successful install rewrote .env');
     });
   });
@@ -1043,7 +1043,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
         { root: true, detectedIp: '10.4.5.6', env: { ...prodEnv(tmp), MADAR_LAN_IP: '' } },
       );
       assert.equal(result.status, 1, `${result.stderr}\n${result.stdout}`);
-      assert.match(result.stderr, /تعذّر تحديد عنوان IPv4 عام صالح/);
+      assert.match(result.stderr, /Could not determine a valid public IPv4 address/);
       const calls = logLines(log);
       assert.ok(calls.includes('ip -4 -o route show default'), calls.join('\n'));
       assert.ok(calls.includes('ip -4 -o addr show dev eth0 scope global'), calls.join('\n'));
@@ -1070,7 +1070,7 @@ describe('Madar install/uninstall scripts (offline)', () => {
         { root: true, detectedIp: '203.0.113.10', env: { ...prodEnv(tmp), MADAR_LAN_IP: '' } },
       );
       assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
-      assert.doesNotMatch(result.stderr, /تعذّر تحديد عنوان IPv4 عام صالح/);
+      assert.doesNotMatch(result.stderr, /Could not determine a valid public IPv4 address/);
       const calls = logLines(log);
       assert.ok(calls.includes('ip -4 -o route show default'), calls.join('\n'));
       assert.ok(calls.includes('ip -4 -o addr show dev eth0 scope global'), calls.join('\n'));
