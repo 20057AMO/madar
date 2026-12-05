@@ -21,23 +21,23 @@ PID1_DIR="${MADAR_SYSTEMD_PID1_DIR:-/run/systemd/system}"
 
 help() {
   cat <<'EOF'
-استخدام: install.sh [الخيارات]
+Usage: install.sh [options]
 
-الخيارات:
-  --dir PATH      مسار التثبيت (الافتراضي: $MADAR_DIR أو مجلد نسخة Madar الحالية)
-  --branch NAME   الفرع المستخدم عند استنساخ المستودع (الافتراضي: main)
-  --prod-tls      تثبيت نشر الإنتاج خلف nginx مع TLS وربط التطبيق على 127.0.0.1
-  --domain NAME   نطاق الشهادة، مطلوب مع --prod-tls (أو MADAR_DOMAIN)
-  --email ADDR    بريد Let's Encrypt، مطلوب مع --prod-tls (أو MADAR_EMAIL)
-  --lan-ip IP     عنوان IPv4 عام لـ :4097 (أو MADAR_LAN_IP؛ يُكتشف تلقائيًا؛ النطاقات 10.* و172.16-31.* و192.168.* مرفوضة)
-  --no-systemd    تخطي تثبيت وحدة systemd (لا يعمل مع --prod-tls)
-  --help          عرض هذه المساعدة
+Options:
+  --dir PATH      Install path (default: $MADAR_DIR or the current Madar checkout directory)
+  --branch NAME   Branch to use when cloning the repository (default: main)
+  --prod-tls      Install production deployment behind nginx with TLS and bind the app to 127.0.0.1
+  --domain NAME   Certificate domain, required with --prod-tls (or MADAR_DOMAIN)
+  --email ADDR    Let's Encrypt email, required with --prod-tls (or MADAR_EMAIL)
+  --lan-ip IP     Public IPv4 address for :4097 (or MADAR_LAN_IP; auto-detected; 10.*, 172.16-31.*, 192.168.* ranges are rejected)
+  --no-systemd    Skip systemd unit installation (does not work with --prod-tls)
+  --help          Show this help
 EOF
 }
 
-die() { printf 'خطأ: %s\n' "$*" >&2; exit 1; }
+die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 info() { printf '%s\n' "$*"; }
-warn() { printf 'تنبيه: %s\n' "$*" >&2; }
+warn() { printf 'Warning: %s\n' "$*" >&2; }
 
 valid_path_text() {
   [[ -n "$1" && "$1" != *[$'\x01'-$'\x1f']* && "$1" != *$'\x7f'* ]]
@@ -84,7 +84,7 @@ looks_like_repo() {
 }
 
 require_repo_layout() {
-  looks_like_repo "$1" || die "المسار $1 ليس نسخة Madar صالحة؛ يلزم وجود docker-compose.yml و scripts/install.sh."
+  looks_like_repo "$1" || die "Path $1 is not a valid Madar checkout; docker-compose.yml and scripts/install.sh are required."
 }
 
 canonical_origin() {
@@ -103,7 +103,7 @@ canonical_origin() {
 
 DIR=''
 if [[ -n "${MADAR_DIR:-}" ]]; then
-  valid_path_text "$MADAR_DIR" || die "قيمة MADAR_DIR فارغة أو تحتوي أحرف تحكم."
+  valid_path_text "$MADAR_DIR" || die "MADAR_DIR is empty or contains control characters."
   DIR="$MADAR_DIR"
 elif looks_like_repo "$REPO_DEFAULT"; then
   DIR="$REPO_DEFAULT"
@@ -114,18 +114,18 @@ fi
 while (($#)); do
   case "$1" in
     --dir)
-      (($# >= 2)) || die "الخيار --dir يحتاج إلى مسار."
-      valid_path_text "$2" || die "المسار الممرر إلى --dir فارغ أو يحتوي أحرف تحكم."
+      (($# >= 2)) || die "Option --dir requires a path."
+      valid_path_text "$2" || die "The path passed to --dir is empty or contains control characters."
       DIR="$2"
       shift 2
       ;;
     --dir=*)
       DIR="${1#*=}"
-      valid_path_text "$DIR" || die "المسار الممرر إلى --dir فارغ أو يحتوي أحرف تحكم."
+      valid_path_text "$DIR" || die "The path passed to --dir is empty or contains control characters."
       shift
       ;;
     --branch)
-      (($# >= 2)) || die "الخيار --branch يحتاج إلى اسم فرع."
+      (($# >= 2)) || die "Option --branch requires a branch name."
       BRANCH="$2"
       shift 2
       ;;
@@ -138,7 +138,7 @@ while (($#)); do
       shift
       ;;
     --domain)
-      (($# >= 2)) || die "الخيار --domain يحتاج إلى نطاق."
+      (($# >= 2)) || die "Option --domain requires a domain."
       MADAR_DOMAIN="$2"
       shift 2
       ;;
@@ -147,7 +147,7 @@ while (($#)); do
       shift
       ;;
     --email)
-      (($# >= 2)) || die "الخيار --email يحتاج إلى بريد إلكتروني."
+      (($# >= 2)) || die "Option --email requires an email address."
       MADAR_EMAIL="$2"
       shift 2
       ;;
@@ -156,7 +156,7 @@ while (($#)); do
       shift
       ;;
     --lan-ip)
-      (($# >= 2)) || die "الخيار --lan-ip يحتاج إلى عنوان IPv4."
+      (($# >= 2)) || die "Option --lan-ip requires an IPv4 address."
       MADAR_LAN_IP="$2"
       shift 2
       ;;
@@ -173,30 +173,30 @@ while (($#)); do
       exit 0
       ;;
     *)
-      printf 'خيار غير معروف: %s\n' "$1" >&2
+      printf 'Unknown option: %s\n' "$1" >&2
       help >&2
       exit 1
       ;;
   esac
 done
 
-[[ -n "$DIR" ]] || die "تعذّر تحديد مسار التثبيت تلقائيًا. الرجاء تحديده صراحةً: bash scripts/install.sh --dir /path/to/madar"
+[[ -n "$DIR" ]] || die "Could not determine the install path automatically. Specify it explicitly: bash scripts/install.sh --dir /path/to/madar"
 
 for tool in git docker curl awk grep cut tr; do
-  command -v "$tool" >/dev/null 2>&1 || die "الأداة $tool غير مثبتة. ثبّتها ثم أعد التشغيل."
+  command -v "$tool" >/dev/null 2>&1 || die "Required tool $tool is not installed. Install it and run again."
 done
-docker compose version >/dev/null 2>&1 || die "إضافة Docker Compose غير متاحة. استخدم Docker Engine 24+ أو Docker Desktop مع compose v2."
+docker compose version >/dev/null 2>&1 || die "Docker Compose plugin is not available. Use Docker Engine 24+ or Docker Desktop with Compose v2."
 
 detect_systemd() {
   (( SYSTEMD )) || return 0
   if [[ ! -d "$PID1_DIR" ]]; then
     SYSTEMD=0
-    warn "لم يتم اكتشاف systemd كعملية رقم 1؛ سيُثبَّت Madar ويُشغَّل الآن، وسيُتخطى تثبيت وحدة الإقلاع."
+    warn "systemd was not detected as PID 1; Madar will be installed and started now, but boot-unit installation will be skipped."
     return 0
   fi
   if ! command -v systemctl >/dev/null 2>&1; then
     SYSTEMD=0
-    warn "أمر systemctl غير متاح رغم وجود systemd؛ سيُتخطى تثبيت وحدة الإقلاع."
+    warn "systemctl is not available even though systemd was detected; boot-unit installation will be skipped."
     return 0
   fi
   if [[ "$(id -u)" -eq 0 ]]; then
@@ -204,43 +204,43 @@ detect_systemd() {
     state="$(systemctl is-system-running 2>/dev/null || true)"
     if [[ "$state" == "offline" ]]; then
       SYSTEMD=0
-      warn "systemd في حالة offline؛ سيُتخطى تثبيت وحدة الإقلاع."
+      warn "systemd is in offline state; boot-unit installation will be skipped."
     fi
   fi
 }
 detect_systemd
 
 if (( PROD_TLS )); then
-  (( SYSTEMD )) || die "الوضع --prod-tls يحتاج systemd لتثبيت nginx ووحدة التجديد."
-  [[ "$(id -u)" -eq 0 ]] || die "الوضع --prod-tls يحتاج صلاحيات root لتثبيت nginx والشهادات ووحدات systemd."
-  valid_domain "$MADAR_DOMAIN" || die "قيمة --domain غير صالحة أو ما زالت madar.example.com."
-  valid_email "$MADAR_EMAIL" || die "قيمة --email غير صالحة أو ما زالت admin@madar.example.com."
+  (( SYSTEMD )) || die "--prod-tls mode requires systemd to install nginx and the renewal unit."
+  [[ "$(id -u)" -eq 0 ]] || die "--prod-tls mode requires root privileges to install nginx, certificates, and systemd units."
+  valid_domain "$MADAR_DOMAIN" || die "The --domain value is invalid or is still madar.example.com."
+  valid_email "$MADAR_EMAIL" || die "The --email value is invalid or is still admin@madar.example.com."
   for tool in ip install nginx certbot systemctl; do
-    command -v "$tool" >/dev/null 2>&1 || die "الأداة $tool مطلوبة للوضع --prod-tls."
+    command -v "$tool" >/dev/null 2>&1 || die "Required tool $tool is needed for --prod-tls mode."
   done
   if [[ -z "$MADAR_LAN_IP" ]]; then
     MADAR_LAN_IP="$(detect_lan_ip || true)"
   fi
-  valid_ipv4 "$MADAR_LAN_IP" || die "تعذّر تحديد عنوان IPv4 عام صالح؛ مرّره عبر --lan-ip أو MADAR_LAN_IP."
+  valid_ipv4 "$MADAR_LAN_IP" || die "Could not determine a valid public IPv4 address; pass it via --lan-ip or MADAR_LAN_IP."
 fi
 
 if [[ ! -e "$DIR" ]]; then
-  info "جارٍ استنساخ Madar في: $DIR"
+  info "Cloning Madar into: $DIR"
   mkdir -p "$(dirname "$DIR")"
-  git clone --branch "$BRANCH" -- "$REPO" "$DIR" || die "فشل استنساخ المستودع."
+  git clone --branch "$BRANCH" -- "$REPO" "$DIR" || die "Failed to clone the repository."
   require_repo_layout "$DIR"
 elif [[ -d "$DIR" ]]; then
   require_repo_layout "$DIR"
-  [[ -d "$DIR/.git" || -f "$DIR/.git" ]] || die "المسار $DIR ليس نسخة Git من Madar."
+  [[ -d "$DIR/.git" || -f "$DIR/.git" ]] || die "Path $DIR is not a Madar Git checkout."
   origin_url="$(git -C "$DIR" config --get remote.origin.url 2>/dev/null || true)"
-  [[ "$(canonical_origin "$origin_url")" == "20057AMO/madar" ]] || die "المستودع في $DIR ليس النسخة الرسمية 20057AMO/madar."
+  [[ "$(canonical_origin "$origin_url")" == "20057AMO/madar" ]] || die "The repository at $DIR is not the official 20057AMO/madar repository."
   if [[ -n "$(git -C "$DIR" status --porcelain)" ]]; then
-    die "النسخة في $DIR تحتوي تغييرات غير محفوظة. التحديث ملغي؛ لم يُنفَّذ أي أمر Compose. نظّفها أو انقلها ثم أعد التشغيل."
+    die "The checkout at $DIR has uncommitted changes. Update aborted; no Compose command was executed. Clean or move it, then run again."
   fi
-  info "جارٍ تحديث النسخة الحالية في $DIR ..."
-  git -C "$DIR" pull --ff-only || die "فشل التحديث السريع (--ff-only). لم يُنفَّذ أي أمر Compose."
+  info "Updating the existing checkout in $DIR ..."
+  git -C "$DIR" pull --ff-only || die "Fast-forward update failed (--ff-only). No Compose command was executed."
 else
-  die "المسار $DIR موجود لكنه ليس مجلدًا."
+  die "Path $DIR exists but is not a directory."
 fi
 
 cd "$DIR"
@@ -263,7 +263,7 @@ check_unit_collision() {
   [[ -f "$SYSTEMD_UNIT" ]] || return 0
   existing="$(awk '/^WorkingDirectory=/{sub(/^WorkingDirectory=/, ""); print; exit}' "$SYSTEMD_UNIT" 2>/dev/null || true)"
   if [[ -z "$existing" || "$existing" != "$INSTALL_DIR" ]]; then
-    die "توجد وحدة madar.service تشير إلى مسار تثبيت آخر؛ يُسمح بتثبيت Madar واحد فقط على كل مضيف."
+    die "A madar.service unit pointing to a different install path already exists; only one Madar installation is allowed per host."
   fi
 }
 
@@ -271,13 +271,13 @@ verify_systemd_install_dir() {
   local path="$INSTALL_DIR" stat_out uid mode
   while :; do
     if ! stat_out="$(stat -c '%u %a' "$path" 2>/dev/null)"; then
-      die "تعذّر فحص ملكية/صلاحيات المسار $path."
+      die "Could not inspect ownership/permissions for path $path."
     fi
     read -r uid mode <<< "$stat_out"
     if [[ "$uid" != "0" ]] || (( (8#$mode & 8#022) != 0 )); then
-      printf 'المسار غير آمن لوحدة systemd التي تعمل كـroot: %s (uid=%s, mode=%s)\n' "$path" "$uid" "$mode" >&2
-      printf 'أصلحها ثم أعد التشغيل: sudo chown -R root:root %q && sudo chmod -R go-w %q\n' "$path" "$path" >&2
-      die "رفض تثبيت/تفعيل وحدة systemd بسبب مسار تثبيت غير آمن."
+      printf 'Unsafe path for a systemd unit running as root: %s (uid=%s, mode=%s)\n' "$path" "$uid" "$mode" >&2
+      printf 'Fix it, then run again: sudo chown -R root:root %q && sudo chmod -R go-w %q\n' "$path" "$path" >&2
+      die "Refused to install/enable the systemd unit because the install path is unsafe."
     fi
     [[ "$path" == "/" ]] && break
     path="$(dirname "$path")"
@@ -285,19 +285,19 @@ verify_systemd_install_dir() {
 }
 
 if (( SYSTEMD )); then
-  [[ -f "$UNIT_TEMPLATE" ]] || die "قالب الوحدة $UNIT_TEMPLATE غير موجود في $INSTALL_DIR."
-  [[ -f "$PORT_MANAGER_UNIT_TEMPLATE" ]] || die "قالب الوحدة $PORT_MANAGER_UNIT_TEMPLATE غير موجود في $INSTALL_DIR."
+  [[ -f "$UNIT_TEMPLATE" ]] || die "Unit template $UNIT_TEMPLATE was not found in $INSTALL_DIR."
+  [[ -f "$PORT_MANAGER_UNIT_TEMPLATE" ]] || die "Unit template $PORT_MANAGER_UNIT_TEMPLATE was not found in $INSTALL_DIR."
   verify_systemd_install_dir
   check_unit_collision
   if [[ -f "$PORT_MANAGER_SYSTEMD_UNIT" ]]; then
     manager_wd="$(awk '/^WorkingDirectory=/{sub(/^WorkingDirectory=/, ""); gsub(/"/, ""); print; exit}' "$PORT_MANAGER_SYSTEMD_UNIT" 2>/dev/null || true)"
-    [[ "$manager_wd" == "$INSTALL_DIR" ]] || die "توجد وحدة madar-port-manager.service تشير إلى مسار تثبيت آخر؛ يُسمح بتثبيت Madar واحد فقط على كل مضيف."
+    [[ "$manager_wd" == "$INSTALL_DIR" ]] || die "A madar-port-manager.service unit pointing to a different install path already exists; only one Madar installation is allowed per host."
   fi
 fi
 
 if (( PROD_TLS )); then
   for file in docker-compose.prod-tls.yml deploy/nginx/madar.conf deploy/certbot/obtain.sh deploy/certbot/renew.sh scripts/check-prod-binding.sh "$RENEW_SERVICE_TEMPLATE" "$RENEW_TIMER_TEMPLATE"; do
-    [[ -f "$file" ]] || die "ملف النشر $file غير موجود في $INSTALL_DIR."
+    [[ -f "$file" ]] || die "Deployment file $file was not found in $INSTALL_DIR."
   done
 fi
 
@@ -345,25 +345,25 @@ env_has_trusted_proxy_assignment() {
 }
 
 if [[ -L .env || ( -e .env && ! -f .env ) ]]; then
-  die "يوجد عنصر باسم .env في $INSTALL_DIR وليس ملفًا عاديًا؛ انقله أو احذفه ثم أعد التشغيل."
+  die "An entry named .env exists in $INSTALL_DIR but is not a regular file; move or remove it, then run again."
 fi
 if [[ -f .env ]]; then
-  info "ملف .env موجود؛ لم يتم تغييره."
+  info ".env already exists; it was not modified."
 else
-  [[ -f .env.example ]] || die ".env.example غير موجود في $INSTALL_DIR."
+  [[ -f .env.example ]] || die ".env.example was not found in $INSTALL_DIR."
   ( umask 077; cp .env.example .env )
-  info "تم إنشاء .env من .env.example بصلاحيات مقيّدة، مع ترك JWT_SECRET فارغًا."
+  info "Created .env from .env.example with restricted permissions, leaving JWT_SECRET empty."
 fi
 
 EMBED_PORT="$(env_port "$PWD/.env")"
-[[ "$EMBED_PORT" =~ ^[0-9]+$ ]] && (( EMBED_PORT >= 1 && EMBED_PORT <= 65535 )) || die "قيمة WSD_EMBED_PROXY_PORT في .env غير صالحة؛ استخدم رقم منفذ بين 1 و 65535."
+[[ "$EMBED_PORT" =~ ^[0-9]+$ ]] && (( EMBED_PORT >= 1 && EMBED_PORT <= 65535 )) || die "WSD_EMBED_PROXY_PORT in .env is invalid; use a port number between 1 and 65535."
 DASHBOARD_PORT="$(env_dashboard_port "$PWD/.env")"
-[[ "$DASHBOARD_PORT" =~ ^[0-9]+$ ]] && (( DASHBOARD_PORT >= 1024 && DASHBOARD_PORT <= 65535 )) || die "قيمة WSD_PORT في .env غير صالحة؛ استخدم رقم منفذ بين 1024 و 65535."
-(( DASHBOARD_PORT != EMBED_PORT )) || die "يجب أن يختلف WSD_PORT عن WSD_EMBED_PROXY_PORT؛ كلاهما يحتاج إلى منفذ مضيف مستقل."
-(( DASHBOARD_PORT != 48765 )) || die "المنفذ 48765 محجوز لمدير تغيير منفذ Madar."
+[[ "$DASHBOARD_PORT" =~ ^[0-9]+$ ]] && (( DASHBOARD_PORT >= 1024 && DASHBOARD_PORT <= 65535 )) || die "WSD_PORT in .env is invalid; use a port number between 1024 and 65535."
+(( DASHBOARD_PORT != EMBED_PORT )) || die "WSD_PORT must differ from WSD_EMBED_PROXY_PORT; each needs its own host port."
+(( DASHBOARD_PORT != 48765 )) || die "Port 48765 is reserved for the Madar port-change manager."
 
 if (( PROD_TLS )) && env_has_trusted_proxy_assignment "$PWD/.env"; then
-  die 'لا تضبط WSD_TRUSTED_PROXIES أو WSD_TRUST_PROXY في .env؛ التراكب الإنتاجي يضبط WSD_TRUSTED_PROXIES وحده بعد تأمين المنافذ. المتغير WSD_TRUST_PROXY مهمل.'
+  die 'Do not set WSD_TRUSTED_PROXIES or WSD_TRUST_PROXY in .env; the production overlay sets WSD_TRUSTED_PROXIES on its own after ports are secured. WSD_TRUST_PROXY is deprecated.'
 fi
 
 PORT_MANAGER_READY=0
@@ -375,16 +375,16 @@ if (( SYSTEMD )) && [[ "$(id -u)" -eq 0 && -x /usr/bin/python3 ]] && command -v 
     PORT_MANAGER_BIND_HOST="$bridge_gateway"
     port_manager_configure_args=(--configure --env-file "$INSTALL_DIR/.env" --token-file "$PORT_MANAGER_TOKEN_FILE")
     /usr/bin/python3 scripts/port-manager.py "${port_manager_configure_args[@]}"
-    info "تم تجهيز مدير تغيير المنفذ التلقائي على واجهة Docker الداخلية."
+    info "Configured the automatic port-change manager on the Docker internal interface."
   else
-    warn "لم يتوفر عنوان بوابة Docker محلي يمكن تقييده عليه؛ سيبقى تغيير المنفذ اليدوي متاحًا."
+    warn "No local Docker gateway address was available to bind to; manual port changes remain available."
   fi
 elif (( SYSTEMD )); then
-  warn "يلزم /usr/bin/python3 وواجهات Docker محلية لتجهيز مدير تغيير المنفذ؛ سيبقى التغيير اليدوي متاحًا."
+  warn "/usr/bin/python3 and local Docker interfaces are required to set up the port-change manager; manual port changes remain available."
 fi
 
 if stack_running; then
-  info "Madar يعمل بالفعل في $INSTALL_DIR؛ تم تخطي فحص المنافذ لأن الحاويات تعمل وسيتم تحديثها."
+  info "Madar is already running in $INSTALL_DIR; port checks were skipped because the containers are running and will be updated."
 else
   check_ports=("$DASHBOARD_PORT")
   if (( PROD_TLS )); then
@@ -394,11 +394,11 @@ else
   fi
   for port in "${check_ports[@]}"; do
     if port_listening "$port"; then
-      die "المنفذ $port مستخدم بالفعل. أوقف العملية التي تستخدمه ثم أعد التشغيل."
+      die "Port $port is already in use. Stop the process using it, then run again."
     else
       probe_status=$?
       if (( probe_status == 2 )); then
-        warn "لا تتوفر ss ولا lsof للتحقق من المنفذ $port؛ تأكد يدويًا أنه حر قبل المتابعة."
+        warn "Neither ss nor lsof is available to check port $port; verify manually that it is free before continuing."
       fi
     fi
   done
@@ -474,17 +474,17 @@ EOF
 
   install -d -m 0755 "$CERTBOT_WEBROOT"
   install_nginx_site "$bootstrap_conf"
-  nginx -t || die "فحص إعداد nginx الأولي فشل."
+  nginx -t || die "Initial nginx configuration check failed."
   start_or_reload_nginx
 
-  info "جارٍ الحصول على شهادة TLS لـ $MADAR_DOMAIN ..."
+  info "Obtaining a TLS certificate for $MADAR_DOMAIN ..."
   MADAR_DOMAIN="$MADAR_DOMAIN" MADAR_EMAIL="$MADAR_EMAIL" MADAR_WEBROOT="$CERTBOT_WEBROOT" MADAR_NGINX_CONF="$NGINX_CONF" bash deploy/certbot/obtain.sh
 
-  compose config --quiet || die "فحص تركيب Docker Compose الإنتاجي فشل."
-  info "جارٍ بناء وتشغيل حاويات Madar بالتراكب الإنتاجي ..."
+  compose config --quiet || die "Production Docker Compose configuration check failed."
+  info "Building and starting Madar containers with the production overlay ..."
   UBUNTU_VERSION=26.04 NODE_MAJOR=24 NODE_CHANNEL=lts compose up -d --build --remove-orphans
 else
-  info "جارٍ بناء وتشغيل حاويات Madar ..."
+  info "Building and starting Madar containers ..."
   UBUNTU_VERSION=26.04 NODE_MAJOR=24 NODE_CHANNEL=lts compose up -d --build
 fi
 
@@ -504,11 +504,11 @@ wait_for_health() {
 }
 
 if ! wait_for_health; then
-  printf 'تعذّر الحصول على استجابة سليمة من /api/health على المنفذ %s خلال 120 ثانية.\n' "$DASHBOARD_PORT" >&2
-  printf 'افحص السجلات: cd %q && docker compose logs --tail=100 app\n' "$INSTALL_DIR" >&2
+  printf 'Could not get a healthy response from /api/health on port %s within 120 seconds.\n' "$DASHBOARD_PORT" >&2
+  printf 'Check the logs: cd %q && docker compose logs --tail=100 app\n' "$INSTALL_DIR" >&2
   exit 1
 fi
-info "فحص الصحة نجح: http://127.0.0.1:$DASHBOARD_PORT/api/health"
+info "Health check passed: http://127.0.0.1:$DASHBOARD_PORT/api/health"
 
 if (( PROD_TLS )); then
   awk -v domain="$MADAR_DOMAIN" -v lan_ip="$MADAR_LAN_IP" -v webroot="$CERTBOT_WEBROOT" -v dashboard_port="$DASHBOARD_PORT" '
@@ -528,22 +528,22 @@ if (( PROD_TLS )); then
     if (line == "    listen 4097 ssl;") line = "    listen " lan_ip ":4097 ssl;"
     print line
   }' deploy/nginx/madar.conf > "$final_conf"
-  grep -q "server_name $MADAR_DOMAIN;" "$final_conf" || die "فشل تبديل النطاق في إعداد nginx."
-  grep -q "proxy_pass http://127.0.0.1:$DASHBOARD_PORT;" "$final_conf" || die "فشل تبديل upstream لوحة Madar في إعداد nginx."
-  grep -q "listen $MADAR_LAN_IP:4097 ssl;" "$final_conf" || die "فشل تبديل عنوان :4097 في إعداد nginx."
-  grep -q "root $CERTBOT_WEBROOT;" "$final_conf" || die "فشل تبديل مسار ACME في إعداد nginx."
-  ! grep -q 'madar\.example\.com' "$final_conf" || die "بقيت قيمة النطاق النموذجية في إعداد nginx."
+  grep -q "server_name $MADAR_DOMAIN;" "$final_conf" || die "Failed to replace the domain in the nginx configuration."
+  grep -q "proxy_pass http://127.0.0.1:$DASHBOARD_PORT;" "$final_conf" || die "Failed to replace the Madar dashboard upstream in the nginx configuration."
+  grep -q "listen $MADAR_LAN_IP:4097 ssl;" "$final_conf" || die "Failed to replace the :4097 listen address in the nginx configuration."
+  grep -q "root $CERTBOT_WEBROOT;" "$final_conf" || die "Failed to replace the ACME path in the nginx configuration."
+  ! grep -q 'madar\.example\.com' "$final_conf" || die "The placeholder domain value is still present in the nginx configuration."
 
   install_nginx_site "$final_conf"
   if ! nginx -t; then
     install_nginx_site "$bootstrap_conf" || true
-    die "فحص إعداد nginx النهائي فشل؛ أُعيد إعداد ACME_only المؤقت."
+    die "Final nginx configuration check failed; the temporary ACME-only configuration was restored."
   fi
   start_or_reload_nginx
-  info "تم تثبيت إعداد nginx النهائي: https://$MADAR_DOMAIN و https://$MADAR_DOMAIN:4097"
+  info "Installed the final nginx configuration: https://$MADAR_DOMAIN and https://$MADAR_DOMAIN:4097"
 
-  bash scripts/check-prod-binding.sh --dir "$INSTALL_DIR" --check-running || die "فحص ربط الإنتاج فشل."
-  info "حارسة الربط نجحت: منفذا Madar $DASHBOARD_PORT و4097 مرتبطان على 127.0.0.1."
+  bash scripts/check-prod-binding.sh --dir "$INSTALL_DIR" --check-running || die "Production bind check failed."
+  info "Bind guard passed: Madar ports $DASHBOARD_PORT and 4097 are bound to 127.0.0.1."
 fi
 
 if (( SYSTEMD )); then
@@ -577,37 +577,37 @@ if (( SYSTEMD )); then
     systemctl daemon-reload
     if (( PORT_MANAGER_READY )); then
       if systemctl enable madar-port-manager.service && systemctl restart madar-port-manager.service; then
-        info "تم تفعيل مدير تغيير منفذ Madar."
+        info "Enabled the Madar port-change manager."
       else
-        warn "تعذّر تشغيل مدير تغيير المنفذ؛ بقيت الخدمة الأساسية دون تغيير المنفذ التلقائي."
+        warn "Could not start the port-change manager; the main service remains without automatic port changes."
       fi
     fi
     systemctl enable --now madar.service
     if (( PROD_TLS )); then
       systemctl enable --now certbot-renew.timer
-      info "تم تثبيت وتفعيل وحدات systemd: madar.service و certbot-renew.timer"
+      info "Installed and enabled systemd units: madar.service and certbot-renew.timer"
     else
-      info "تم تثبيت وتفعيل وحدة systemd: madar.service"
+      info "Installed and enabled systemd unit: madar.service"
     fi
   else
-    warn "الوحدة تعمل بصلاحيات root؛ تم التحقق أن $INSTALL_DIR وكل مسار أساسي مملوكان لـroot وغير قابلين للكتابة من المجموعة/الآخرين. لا تضف ملفات env أو أسرارًا إلى الوحدة."
-    info "لتفعيل التشغيل التلقائي عند الإقلاع، نفّذ الأمر التالي:"
+    warn "The unit runs as root; verified that $INSTALL_DIR and every parent path are owned by root and not writable by group/others. Do not add env files or secrets to the unit."
+    info "To enable automatic startup on boot, run the following command:"
     printf 'sudo install -m 0644 %q %q && sudo systemctl daemon-reload && sudo systemctl enable --now madar.service\n' "$unit_tmp" "$SYSTEMD_UNIT"
-    warn "الملف $unit_tmp يحتوي على مسار التثبيت فقط، بلا أي أسرار أو EnvironmentFile."
+    warn "The file $unit_tmp contains only the install path, with no secrets or EnvironmentFile."
     trap - EXIT
   fi
 else
-  info "تم تخطي تثبيت systemd بطلب منك (--no-systemd)."
+  info "Skipped systemd installation as requested (--no-systemd)."
 fi
 
 info ""
-info "تم تثبيت Madar بنجاح في: $INSTALL_DIR"
+info "Madar was installed successfully in: $INSTALL_DIR"
 if (( PROD_TLS )); then
-  info "اللوحة: https://$MADAR_DOMAIN"
-  info "VS Code و OpenCode: https://$MADAR_DOMAIN:4097 — عبر الوكيل المصادَق، مع بوابة editor+"
-  info "تأكد أن جدار النار يسمح بـ 80 و443 و$MADAR_LAN_IP:4097 فقط، ولا يسمح بالوصول المباشر إلى 127.0.0.1:$DASHBOARD_PORT."
+  info "Dashboard: https://$MADAR_DOMAIN"
+  info "VS Code and OpenCode: https://$MADAR_DOMAIN:4097 — via the authenticated proxy, with editor+ access gate"
+  info "Make sure the firewall allows only 80, 443, and $MADAR_LAN_IP:4097, and does not allow direct access to 127.0.0.1:$DASHBOARD_PORT."
 else
-  info "اللوحة: http://localhost:$DASHBOARD_PORT — أنشئ الحساب الأول عند الزيارة الأولى."
-  info "VS Code و OpenCode يُفتحان من داخل اللوحة عبر الوكيل المصادَق على المنفذ $EMBED_PORT."
-  info "تنبيه أمني: المنفذان $DASHBOARD_PORT و$EMBED_PORT يُنشران على 127.0.0.1 افتراضيًا. إذا ضبطت WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0 فاستخدم --prod-tls أو أنهِ TLS أمامهما معًا قبل مشاركة العنوان مع الفريق."
+  info "Dashboard: http://localhost:$DASHBOARD_PORT — create the first account on first visit."
+  info "VS Code and OpenCode open from inside the dashboard through the authenticated proxy on port $EMBED_PORT."
+  info "Security note: ports $DASHBOARD_PORT and $EMBED_PORT are published on 127.0.0.1 by default. If you set WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0, use --prod-tls or terminate TLS in front of both before sharing the address with the team."
 fi
