@@ -11,9 +11,9 @@ let initialized = false;
 let lastInit: SetupTokenInitResult | null = null;
 
 export type SetupTokenInitResult = {
-  source: 'existing-user' | 'env' | 'file' | 'generated' | 'memory';
+  source: 'existing-user' | 'env' | 'open';
+  required: boolean;
   path: string | null;
-  token?: string;
 };
 
 export type SetupOutcome =
@@ -71,7 +71,7 @@ export function initSetupToken(): SetupTokenInitResult {
   const file = hashFilePath();
   if (hasUser()) {
     expectedHash = null;
-    lastInit = { source: 'existing-user', path: null };
+    lastInit = { source: 'existing-user', required: false, path: null };
     return lastInit;
   }
 
@@ -80,25 +80,22 @@ export function initSetupToken(): SetupTokenInitResult {
     const hash = hashSetupToken(envToken);
     expectedHash = hash;
     const persisted = writeStoredHash(file, hash);
-    lastInit = { source: persisted ? 'env' : 'memory', path: persisted ? file : null };
+    lastInit = { source: 'env', required: true, path: persisted ? file : null };
     return lastInit;
   }
 
-  const stored = readStoredHash(file);
-  if (stored) {
-    expectedHash = stored;
-    lastInit = { source: 'file', path: file };
-    return lastInit;
+  expectedHash = null;
+  const legacy = readStoredHash(file);
+  if (legacy) {
+    consumeStoredHash(file);
+    console.log('[madar] First-run setup is open: ignored and removed the legacy setup token hash. Set WSD_SETUP_TOKEN to require one.');
   }
-
-  const token = crypto.randomBytes(32).toString('hex');
-  const hash = hashSetupToken(token);
-  expectedHash = hash;
-  const persisted = writeStoredHash(file, hash);
-  console.log(`Madar setup token: ${token}`);
-  console.log('If you missed it, find it again with: docker compose logs app');
-  lastInit = { source: persisted ? 'generated' : 'memory', token, path: persisted ? file : null };
+  lastInit = { source: 'open', required: false, path: null };
   return lastInit;
+}
+
+export function isSetupTokenRequired(): boolean {
+  return !!expectedHash;
 }
 
 export function setupTokenCandidates(bodyToken: unknown, headerToken: unknown): string[] {
@@ -134,6 +131,7 @@ export async function performSetup(input: {
   bodyToken?: unknown;
   headerToken?: unknown;
 }): Promise<SetupOutcome> {
+  initSetupToken();
   const candidates = setupTokenCandidates(input.bodyToken, input.headerToken);
   // withFileLock('setup') is sync-only; the async variant tail-chains the whole
   // bcrypt/create/consume window so two concurrent setups cannot both pass.
@@ -141,7 +139,7 @@ export async function performSetup(input: {
     if (hasUser()) {
       return failure(409, 'setup_complete', 'Setup is already complete.');
     }
-    if (!verifySetupToken(candidates)) {
+    if (isSetupTokenRequired() && !verifySetupToken(candidates)) {
       return failure(401, 'invalid_setup_token', 'A valid setup token is required.');
     }
     if (typeof input.username !== 'string' || typeof input.password !== 'string' || !input.username.trim() || !input.password) {

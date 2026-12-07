@@ -4,7 +4,7 @@ import { useI18n } from '../i18n';
 import { PwMeter } from '../components/PwMeter';
 
 export function Login() {
-  const { hasUser, login, verify2fa, cancel2fa, pending2fa, setup } = useAuth();
+  const { hasUser, login, verify2fa, cancel2fa, pending2fa, setup, setupTokenRequired } = useAuth();
   const { t, t2 } = useI18n();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -92,7 +92,7 @@ export function Login() {
       return;
     }
 
-    if (isSetup && !setupToken.trim()) {
+    if (isSetup && setupTokenRequired && !setupToken.trim()) {
       setError(t2('رمز الإعداد مطلوب.', 'Setup token is required.'));
       return;
     }
@@ -167,13 +167,14 @@ export function Login() {
                 onInput={(e: any) => setConfirm(e.target.value)}
               />
 
+              {setupTokenRequired && (<>
               <label class="field-label" for="login-setup-token">{t2('رمز الإعداد', 'Setup token')}</label>
               <input
                 id="login-setup-token"
                 class="modern-input"
                 type="password"
                 dir="ltr"
-                placeholder={t2('الصق رمز الإعداد', 'Paste setup token')}
+                placeholder={t2('أدخل رمز الإعداد', 'Enter setup token')}
                 autoComplete="off"
                 spellcheck={false}
                 required
@@ -182,9 +183,10 @@ export function Login() {
                 onInput={(e: any) => setSetupToken(e.target.value)}
               />
               <div id="login-setup-token-hint" class="field-hint">
-                {t2('ستجده في سجلات الحاوية: ', 'Find it in the container logs: ')}
-                <code>docker compose logs app</code>
+                {t2('يُعرَّف في ', 'As configured in ')}<code>WSD_SETUP_TOKEN</code>{t2(' على الخادم.', ' on the server.')}
               </div>
+
+              </>)}
             </>
           )}
 

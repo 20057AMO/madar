@@ -1,4 +1,4 @@
-import { test, describe, after } from 'node:test';
+﻿import { test, describe, after } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,6 +23,7 @@ const {
   verifySetupToken,
   setupTokenCandidates,
   hashSetupToken,
+  isSetupTokenRequired,
   resetSetupTokenState,
 } = setupToken;
 
@@ -39,94 +40,98 @@ function readHash(): string {
   return fs.readFileSync(hashFile, 'utf8').trim();
 }
 
-function captureLogs(fn: () => void): string[] {
-  const lines: string[] = [];
-  const original = console.log;
-  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
-  try { fn(); } finally { console.log = original; }
-  return lines;
+function captureLogs(fn: () => void): { log: string[]; warn: string[] } {
+  const log: string[] = [];
+  const warn: string[] = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  console.log = (...args: unknown[]) => { log.push(args.map(String).join(' ')); };
+  console.warn = (...args: unknown[]) => { warn.push(args.map(String).join(' ')); };
+  try { fn(); } finally { console.log = origLog; console.warn = origWarn; }
+  return { log, warn };
 }
 
-delete process.env.WSD_SETUP_TOKEN;
-const bootLogs = captureLogs(() => { initSetupToken(); });
-const generatedToken = bootLogs
-  .map((line) => line.match(/^Madar setup token: (.+)$/)?.[1])
-  .find((value): value is string => !!value);
-
-describe('setup token boot initialization', () => {
-  test('a fresh install generates one token, prints it once, and persists only its hash', () => {
-    assert.ok(generatedToken, 'the boot log must contain the generated token');
-    assert.match(generatedToken, /^[a-f0-9]{64}$/);
-    assert.strictEqual(readHash(), hashSetupToken(generatedToken));
-    assert.ok(!readHash().includes(generatedToken));
-    assert.strictEqual(bootLogs.filter((line) => line.startsWith('Madar setup token:')).length, 1);
-    assert.ok(bootLogs.some((line) => line.includes('docker compose logs app')));
-  });
-
-  test('a restart reuses the persisted hash without printing a token again', () => {
-    resetSetupTokenState();
-    const logs = captureLogs(() => { initSetupToken(); });
-    assert.strictEqual(logs.some((line) => line.startsWith('Madar setup token:')), false);
-    assert.strictEqual(readHash(), hashSetupToken(generatedToken!));
-    assert.strictEqual(verifySetupToken([generatedToken]), true);
-  });
-
-  test('a blank env value does not override the persisted hash', () => {
+describe('setup token (open/opt-in contract)', () => {
+  test('(c) blank WSD_SETUP_TOKEN means open boot (no token required)', () => {
     process.env.WSD_SETUP_TOKEN = '   ';
     resetSetupTokenState();
-    initSetupToken();
-    assert.strictEqual(readHash(), hashSetupToken(generatedToken!));
-    assert.strictEqual(verifySetupToken([generatedToken]), true);
+    const out = captureLogs(() => { initSetupToken(); });
+    const state = initSetupToken(); // memoized
+    assert.deepStrictEqual(state, { source: 'open', required: false, path: null });
+    assert.strictEqual(isSetupTokenRequired(), false);
+    assert.strictEqual(fs.existsSync(hashFile), false);
+    assert.strictEqual(out.log.some((line) => line.includes('Madar setup token:')), false);
+    assert.strictEqual(out.warn.some((line) => line.includes('Madar setup token:')), false);
   });
 
-  test('a strong env token overrides the persisted hash and is never logged', () => {
+  test('(d) legacy setup.token.sha256 is removed, open boot applies, and legacy line is logged once', () => {
+    delete process.env.WSD_SETUP_TOKEN;
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(hashFile, hashSetupToken('legacy-leftover-token') + '\n', 'utf8');
+    assert.strictEqual(fs.existsSync(hashFile), true);
+
+    resetSetupTokenState();
+    const out = captureLogs(() => { initSetupToken(); });
+    const state = initSetupToken(); // memoized
+    assert.deepStrictEqual(state, { source: 'open', required: false, path: null });
+    assert.strictEqual(isSetupTokenRequired(), false);
+    assert.strictEqual(fs.existsSync(hashFile), false);
+
+    const legacyLine = '[madar] First-run setup is open: ignored and removed the legacy setup token hash. Set WSD_SETUP_TOKEN to require one.';
+    assert.strictEqual(out.log.filter((line) => line === legacyLine).length, 1);
+
+    // Memoized / no re-log on subsequent init calls.
+    const out2 = captureLogs(() => { initSetupToken(); });
+    assert.strictEqual(out2.log.some((line) => line === legacyLine), false);
+    assert.strictEqual(fs.existsSync(hashFile), false);
+  });
+
+  test('(b) WSD_SETUP_TOKEN set: env required, hash persisted, never logged, wrong token rejected', () => {
     const envToken = 'setup-env-token-abcdefghijklmnopqrstuvwxyz';
     process.env.WSD_SETUP_TOKEN = envToken;
     resetSetupTokenState();
-    const logs = captureLogs(() => { initSetupToken(); });
+    const out = captureLogs(() => { initSetupToken(); });
+    const state = initSetupToken();
+
+    assert.deepStrictEqual(state, { source: 'env', required: true, path: hashFile });
+    assert.strictEqual(isSetupTokenRequired(), true);
     assert.strictEqual(readHash(), hashSetupToken(envToken));
     assert.ok(!readHash().includes(envToken));
-    assert.ok(!logs.some((line) => line.includes(envToken)));
-    assert.strictEqual(verifySetupToken([generatedToken]), false);
+    assert.strictEqual(out.log.some((line) => line.includes(envToken)), false);
+    assert.strictEqual(out.warn.some((line) => line.includes(envToken)), false);
+    assert.strictEqual(out.log.some((line) => line.startsWith('Madar setup token:')), false);
     assert.strictEqual(verifySetupToken([envToken]), true);
-  });
-});
-
-describe('setup token verification', () => {
-  const envToken = 'setup-env-token-abcdefghijklmnopqrstuvwxyz';
-
-  test('body and header candidates are trimmed, ordered and de-duplicated', () => {
-    assert.deepStrictEqual(setupTokenCandidates(`  ${envToken}  `, envToken), [envToken]);
-    assert.deepStrictEqual(setupTokenCandidates(undefined, envToken), [envToken]);
+    assert.strictEqual(verifySetupToken(['wrong-token']), false);
   });
 
-  test('blank, non-string and wrong candidates never verify', () => {
-    assert.strictEqual(verifySetupToken([]), false);
-    assert.strictEqual(verifySetupToken([undefined, null, '', '   ', 42]), false);
-    assert.strictEqual(verifySetupToken(['not-the-token']), false);
-    assert.strictEqual(verifySetupToken(['not-the-token', envToken]), true);
-  });
-});
+  test('(e) required mode: missing/wrong token -> 401 invalid_setup_token, no user created, hash remains', async () => {
+    // (b) left env token configured and required.
+    assert.strictEqual(isSetupTokenRequired(), true);
+    assert.strictEqual(userStore.hasUser(), false);
 
-describe('performSetup outcome mapping', () => {
-  const envToken = 'setup-env-token-abcdefghijklmnopqrstuvwxyz';
-
-  test('a missing or wrong token is a 401 invalid_setup_token and creates no user', async () => {
-    const missing = await performSetup({ username: 'owner', password: 'long-enough', bodyToken: undefined });
+    const missing = await performSetup({ username: 'owner', password: 'long-enough-password', bodyToken: undefined });
     assert.deepStrictEqual(missing, {
       ok: false,
       status: 401,
       error: 'invalid_setup_token',
       message: 'A valid setup token is required.',
     });
-    const wrong = await performSetup({ username: 'owner', password: 'long-enough', bodyToken: 'wrong-token' });
-    assert.strictEqual(wrong.ok, false);
-    if (!wrong.ok) assert.strictEqual(wrong.status, 401);
+
+    const wrong = await performSetup({ username: 'owner', password: 'long-enough-password', bodyToken: 'wrong-token', headerToken: 'also-wrong' });
+    assert.deepStrictEqual(wrong, {
+      ok: false,
+      status: 401,
+      error: 'invalid_setup_token',
+      message: 'A valid setup token is required.',
+    });
+
     assert.strictEqual(userStore.hasUser(), false);
     assert.strictEqual(fs.existsSync(hashFile), true);
+    assert.strictEqual(readHash(), hashSetupToken('setup-env-token-abcdefghijklmnopqrstuvwxyz'));
   });
 
-  test('a valid token but missing or invalid credentials is a 400 invalid_setup_request', async () => {
+  test('(f) required mode: valid token but weak/missing credentials -> 400 invalid_setup_request', async () => {
+    const envToken = 'setup-env-token-abcdefghijklmnopqrstuvwxyz';
     const missing = await performSetup({ username: '', password: '', bodyToken: envToken });
     assert.deepStrictEqual(missing, {
       ok: false,
@@ -134,6 +139,7 @@ describe('performSetup outcome mapping', () => {
       error: 'invalid_setup_request',
       message: 'Username and password are required.',
     });
+
     const shortPassword = await performSetup({ username: 'owner', password: 'short', bodyToken: envToken });
     assert.deepStrictEqual(shortPassword, {
       ok: false,
@@ -141,15 +147,44 @@ describe('performSetup outcome mapping', () => {
       error: 'invalid_setup_request',
       message: 'Password must be at least 6 characters.',
     });
+
     assert.strictEqual(userStore.hasUser(), false);
     assert.strictEqual(fs.existsSync(hashFile), true);
   });
 
-  test('a valid body or header token creates the first admin and consumes the hash', async () => {
+  test('setup token candidates are trimmed, ordered and de-duplicated', () => {
+    const envToken = 'setup-env-token-abcdefghijklmnopqrstuvwxyz';
+    assert.deepStrictEqual(setupTokenCandidates(`  ${envToken}  `, envToken), [envToken]);
+    assert.deepStrictEqual(setupTokenCandidates(undefined, envToken), [envToken]);
+    assert.deepStrictEqual(setupTokenCandidates('body-token', 'header-token'), ['body-token', 'header-token']);
+  });
+
+  test('blank/non-string/wrong candidates never verify when a token is required', () => {
+    assert.strictEqual(isSetupTokenRequired(), true);
+    assert.strictEqual(verifySetupToken([]), false);
+    assert.strictEqual(verifySetupToken([undefined, null, '', '   ', 42]), false);
+    assert.strictEqual(verifySetupToken(['not-the-token']), false);
+    assert.strictEqual(verifySetupToken(['not-the-token', 'setup-env-token-abcdefghijklmnopqrstuvwxyz']), true);
+  });
+
+  test('(a) open boot (no token, no hash) allows first-run setup without a token and creates admin', async () => {
+    delete process.env.WSD_SETUP_TOKEN;
+    // ensure no hash file lingers
+    try { fs.unlinkSync(hashFile); } catch { /* noop */ }
+    resetSetupTokenState();
+    const out = captureLogs(() => { initSetupToken(); });
+    const state = initSetupToken();
+
+    assert.deepStrictEqual(state, { source: 'open', required: false, path: null });
+    assert.strictEqual(isSetupTokenRequired(), false);
+    assert.strictEqual(fs.existsSync(hashFile), false);
+    assert.strictEqual(out.log.some((line) => line.startsWith('Madar setup token:')), false);
+    assert.strictEqual(out.warn.some((line) => line.startsWith('Madar setup token:')), false);
+
     const result = await performSetup({
       username: ' owner ',
       password: 'correct-horse-battery-staple',
-      headerToken: `  ${envToken} `,
+      // no setup token supplied
     });
     assert.strictEqual(result.ok, true);
     if (!result.ok) throw new Error('setup unexpectedly failed');
@@ -158,14 +193,13 @@ describe('performSetup outcome mapping', () => {
     assert.ok(result.user.token);
     assert.strictEqual(userStore.hasUser(), true);
     assert.strictEqual(fs.existsSync(hashFile), false);
-    assert.strictEqual(verifySetupToken([envToken]), false);
+    assert.strictEqual(isSetupTokenRequired(), false);
   });
 
-  test('a second setup is 409 setup_complete even after the hash is consumed', async () => {
+  test('(g) second setup is 409 setup_complete even without a token', async () => {
     const again = await performSetup({
       username: 'another',
       password: 'another-long-password',
-      bodyToken: envToken,
     });
     assert.deepStrictEqual(again, {
       ok: false,
@@ -175,10 +209,16 @@ describe('performSetup outcome mapping', () => {
     });
   });
 
-  test('boot after setup does not regenerate or persist a token', () => {
+  test('(h) boot after successful setup reports existing-user and recreates no token/hash', () => {
+    delete process.env.WSD_SETUP_TOKEN;
     resetSetupTokenState();
-    const logs = captureLogs(() => { initSetupToken(); });
-    assert.strictEqual(logs.some((line) => line.startsWith('Madar setup token:')), false);
+    const out = captureLogs(() => {
+      const state = initSetupToken();
+      assert.deepStrictEqual(state, { source: 'existing-user', required: false, path: null });
+    });
+    assert.strictEqual(isSetupTokenRequired(), false);
+    assert.strictEqual(out.log.some((line) => line.startsWith('Madar setup token:')), false);
+    assert.strictEqual(out.warn.some((line) => line.startsWith('Madar setup token:')), false);
     assert.strictEqual(fs.existsSync(hashFile), false);
   });
 });
@@ -186,13 +226,24 @@ describe('performSetup outcome mapping', () => {
 describe('setup route wiring', () => {
   const source = fs.readFileSync(path.join(process.cwd(), 'src', 'index.ts'), 'utf8');
 
-  test('the route delegates to performSetup and maps the discriminated outcome', () => {
+  test('(i) the route delegates to performSetup and maps the discriminated outcome', () => {
     assert.match(source, /app\.post\('\/api\/auth\/setup', authLimiter, async/);
     assert.match(source, /const result = await performSetup\(\{/);
     assert.match(source, /req\.body\?\.setupToken \?\? req\.body\?\.token/);
     assert.match(source, /req\.headers\['x-setup-token'\]/);
     assert.match(source, /res\.status\(result\.status\)\.json\(\{ error: result\.error, message: result\.message \}\)/);
     assert.match(source, /res\.status\(201\)\.json\(result\.user\)/);
-    assert.doesNotMatch(source, /await setup\(/);
+    assert.doesNotMatch(source, /await setup\(\s*String\(/);
+  });
+
+  test('(i) auth status reports setupTokenRequired in both branches via isSetupTokenRequired', () => {
+    assert.match(source, /import\s*\{[^}]*isSetupTokenRequired[^}]*\}\s*from '\.\/services\/setup-token';/);
+    assert.match(source, /res\.json\(\{ hasUser: false, setupTokenRequired: isSetupTokenRequired\(\) \}\)/);
+    assert.match(source, /res\.json\(\{ hasUser: true, setupTokenRequired: isSetupTokenRequired\(\), user:/);
+  });
+
+  test('(i) boot warns only for open setup state', () => {
+    assert.match(source, /const setupState = initSetupToken\(\);/);
+    assert.match(source, /if \(setupState\.source === 'open'\) \{\s*console\.warn\('\[madar\] First-run setup is OPEN: anyone who can reach this port can create the first admin account until it exists\. Set WSD_SETUP_TOKEN to require a token\.'\);/s);
   });
 });

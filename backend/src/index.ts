@@ -180,7 +180,7 @@ import {
   verifyPending2faToken,
   getUserByUsername,
 } from './services/user-store';
-import { initSetupToken, performSetup } from './services/setup-token';
+import { initSetupToken, isSetupTokenRequired, performSetup } from './services/setup-token';
 import {
   configureTrustedProxy,
   isTrustedProxyPeer,
@@ -242,7 +242,10 @@ if (jwtSecretState.source === 'env') {
   console.warn('└──────────────────────────────────────────────────────────────┘');
 }
 
-initSetupToken();
+const setupState = initSetupToken();
+if (setupState.source === 'open') {
+  console.warn('[madar] First-run setup is OPEN: anyone who can reach this port can create the first admin account until it exists. Set WSD_SETUP_TOKEN to require a token.');
+}
 
 const app = express();
 const trustedProxies = configureTrustedProxy(app, process.env);
@@ -491,12 +494,12 @@ const avatarUpload = multer({
 // ── Auth: setup / login / status / change-password ───────────
 app.get('/api/auth/status', (req: any, res) => {
   const exists = hasUser();
-  if (!exists) return res.json({ hasUser: false });
+  if (!exists) return res.json({ hasUser: false, setupTokenRequired: isSetupTokenRequired() });
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
   const decoded = token ? verifyToken(token) : null;
   const user = decoded ? getUserInfo(decoded.id) : null;
-  res.json({ hasUser: true, user: user ? { ...user, permissions: decoded?.permissions } : null });
+  res.json({ hasUser: true, setupTokenRequired: isSetupTokenRequired(), user: user ? { ...user, permissions: decoded?.permissions } : null });
 });
 
 app.post('/api/auth/setup', authLimiter, async (req, res) => {

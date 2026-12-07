@@ -19,12 +19,13 @@ interface AuthState {
   token: string | null;
   loading: boolean;
   hasUser: boolean;
+  setupTokenRequired: boolean;
   login: (username: string, password: string) => Promise<{ requires2fa?: boolean }>;
   verify2fa: (code: string) => Promise<void>;
   cancel2fa: () => void;
   /** True between a password-verified login and the authenticator-code step. */
   pending2fa: boolean;
-  setup: (username: string, password: string, setupToken: string) => Promise<void>;
+  setup: (username: string, password: string, setupToken?: string) => Promise<void>;
   logout: () => void;
   /** Re-fetch the current user (profile edits, etc.) and update the context. */
   refreshUser: () => Promise<void>;
@@ -35,6 +36,7 @@ const AuthContext = createContext<AuthState>({
   token: null,
   loading: true,
   hasUser: false,
+  setupTokenRequired: false,
   login: async () => ({}),
   verify2fa: async () => {},
   cancel2fa: () => {},
@@ -53,6 +55,7 @@ export function AuthProvider({ children }: { children: ComponentChildren }) {
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasUser, setHasUser] = useState(false);
+  const [setupTokenRequired, setSetupTokenRequired] = useState(false);
   const [pending2faToken, setPending2faToken] = useState<string | null>(null);
 
   useEffect(() => {
@@ -62,6 +65,7 @@ export function AuthProvider({ children }: { children: ComponentChildren }) {
       fetch('/api/auth/status', { headers: { Authorization: `Bearer ${stored}` } })
         .then((r) => r.json())
         .then((data) => {
+          setSetupTokenRequired(Boolean(data.setupTokenRequired));
           if (data.user) {
             setUser(data.user);
             setHasUser(true);
@@ -79,7 +83,10 @@ export function AuthProvider({ children }: { children: ComponentChildren }) {
     } else {
       fetch('/api/auth/status')
         .then((r) => r.json())
-        .then((data) => setHasUser(data.hasUser || false))
+        .then((data) => {
+          setHasUser(data.hasUser || false);
+          setSetupTokenRequired(Boolean(data.setupTokenRequired));
+        })
         .catch(() => {})
         .finally(() => setLoading(false));
     }
@@ -91,6 +98,7 @@ export function AuthProvider({ children }: { children: ComponentChildren }) {
     try {
       const res = await fetch('/api/auth/status', { headers: { Authorization: `Bearer ${stored}` } });
       const data = await res.json();
+      setSetupTokenRequired(Boolean(data?.setupTokenRequired));
       if (data?.user) setUser(data.user);
     } catch {
       /* keep the current user — a fresh leak here is not worth a logout */
@@ -138,11 +146,11 @@ export function AuthProvider({ children }: { children: ComponentChildren }) {
 
   const cancel2fa = useCallback(() => setPending2faToken(null), []);
 
-  const doSetup = useCallback(async (username: string, password: string, setupToken: string) => {
+  const doSetup = useCallback(async (username: string, password: string, setupToken?: string) => {
     const res = await fetch('/api/auth/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, setupToken }),
+      body: JSON.stringify({ username, password, ...(setupToken?.trim() ? { setupToken: setupToken.trim() } : {}) }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || data.error || 'Setup failed');
@@ -295,6 +303,7 @@ export function AuthProvider({ children }: { children: ComponentChildren }) {
         token,
         loading,
         hasUser,
+        setupTokenRequired,
         login: doLogin,
         verify2fa,
         cancel2fa,
