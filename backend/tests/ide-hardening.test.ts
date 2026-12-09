@@ -45,7 +45,11 @@ const LIVE_GH = `${LIVE_VSCODE}/node_modules/@github`;
 const LIVE_MS = `${LIVE_VSCODE}/node_modules/@microsoft`;
 const LIVE_SDK = `${LIVE_MS}/copilot-sdk`;
 const LIVE_SDK_X64 = `${LIVE_MS}/copilot-sdk-linux-x64`;
-const TMP = '/tmp/madar-ide-hardening-test';
+// Per-process scratch root. A fixed path is shared state: every run of this file
+// (a full-suite run, a single-file run, two terminals) drives `rm -rf` and
+// `capture` through it at once, and one run's cleanup deleted another's captured
+// closure mid-test — the assertion then blamed the script for a harness race.
+const TMP = `/tmp/madar-ide-hardening-test-${process.pid}`;
 // The USER settings store. code-server runs with no --user-data-dir, so this is
 // $XDG_DATA_HOME/code-server/User/settings.json — NOT ~/.config/code-server/User,
 // which only holds code-server's own config.yaml. Asserting against the latter
@@ -399,7 +403,7 @@ describe('IDE hardening — the shipped install', { skip: HEAVY_SKIP || (READY ?
     // a file that obviously contains a TODO. It must exit 0 AND match — this is
     // exactly the path that failed while the boot log and the settings sync both
     // reported green.
-    const scratch = '/tmp/madar-todotree-regex-probe.ts';
+    const scratch = `${TMP}.rg-probe.ts`;
     sh(`printf '// TODO: probe\\nexport const x = 1;\\n' > ${scratch}`);
     const run = sh(
       `${rgPath} ${rgArgs} --no-messages --vimgrep -H --column --line-number --color never -e ${JSON.stringify(regex)} ${scratch}`,
