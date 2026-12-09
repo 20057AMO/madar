@@ -28,7 +28,7 @@ Terminate TLS in front of both the dashboard on `:3000` and the authenticated em
 
 ### Setup token and first account
 
-On a fresh data directory, the setup endpoint requires a token. Set `WSD_SETUP_TOKEN` before first boot, or read the generated token from the container log (`docker compose logs app`) as described in [installation](docs/INSTALL.md). `data/setup.token.sha256` stores only the SHA-256 hash, which is checked in constant time. After setup succeeds the hash is removed and setup returns `409`; create the remaining accounts from the admin UI.
+On a fresh data directory the setup endpoint is **open by default**: unless `WSD_SETUP_TOKEN` is set, anyone who can reach the dashboard port can create the first admin account until the first user exists. The window is single-shot — `POST /api/auth/setup` is guarded by `hasUser()` inside a file lock and answers `409 setup_complete` afterwards — but it is a real exposure window, so treat it as one. Mitigate by setting `WSD_SETUP_TOKEN` before first boot, by restricting network access to the port, or by completing setup before the port is exposed. With a token set it is required via the `setupToken` body field or the `X-Setup-Token` header; only its SHA-256 is persisted (`data/setup.token.sha256`, mode 0600), compared in constant time, and removed once setup succeeds. No token is ever generated or printed to the container log, so there is nothing to read from `docker compose logs app`; a leftover `data/setup.token.sha256` from an older install is never honoured: it is removed at boot, whether or not a user already exists. The variable is consulted only while no user exists, so it needs no rotation after setup. Create the remaining accounts from the admin UI.
 
 ### Trusted proxies
 
