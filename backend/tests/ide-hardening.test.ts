@@ -34,7 +34,17 @@ const CONTAINER = process.env.WSD_TEST_CONTAINER || 'wsd-pro';
 const SCRIPT = '/usr/local/share/madar/ide-hardening.sh';
 const CS_ROOT = '/usr/lib/code-server';
 const EXT_DIR = `${CS_ROOT}/lib/vscode/extensions`;
-const GITHUB_DIR = `${CS_ROOT}/lib/vscode/node_modules/@github`;
+// The Copilot payload has NO stable path across releases, so the live tests
+// DISCOVER it with the same rule the script uses instead of naming a directory:
+// 4.138 shipped lib/vscode/node_modules/@github/*, 4.149 ships
+// @microsoft/copilot-sdk{,-linux-x64} there and no @github at all. A live
+// assertion against a named path is exactly how a 215 MB package shipped while
+// every check reported green.
+const LIVE_VSCODE = `${CS_ROOT}/lib/vscode`;
+const LIVE_GH = `${LIVE_VSCODE}/node_modules/@github`;
+const LIVE_MS = `${LIVE_VSCODE}/node_modules/@microsoft`;
+const LIVE_SDK = `${LIVE_MS}/copilot-sdk`;
+const LIVE_SDK_X64 = `${LIVE_MS}/copilot-sdk-linux-x64`;
 const TMP = '/tmp/madar-ide-hardening-test';
 // The USER settings store. code-server runs with no --user-data-dir, so this is
 // $XDG_DATA_HOME/code-server/User/settings.json — NOT ~/.config/code-server/User,
@@ -117,6 +127,9 @@ function hardenExit(out: Outcome): number {
 
 const READY = HEAVY_SKIP ? false : inContainer(['test', '-x', SCRIPT]).code === 0;
 const SHIPPED_TREE = HEAVY_SKIP ? false : inContainer(['test', '-d', EXT_DIR]).code === 0;
+// @microsoft is a SHARED scope (1ds-*, applicationinsights-*, dynamicproto-js),
+// so "narrow, never blanket" is an invariant worth proving, not an assumption.
+const MS_PRESENT = HEAVY_SKIP ? false : inContainer(['test', '-d', LIVE_MS]).code === 0;
 
 // ── The live install (read-only) ────────────────────────────────────────────
 
@@ -170,54 +183,121 @@ describe('IDE hardening — the shipped install', { skip: HEAVY_SKIP || (READY ?
     assert.strictEqual(Number(sh(`ps aux | grep -c '[g]ithub-copilot'`).stdout.trim() || '0'), 0, 'a github-copilot process is running');
   });
 
-  test('every shipped @github package is a stub and the whole tree is tiny', { skip: SHIPPED_TREE ? false : 'no extensions tree' }, () => {
+  test('every discovered Copilot root is tiny and every package inside it is a stub', { skip: SHIPPED_TREE ? false : 'no extensions tree' }, () => {
+    // Discovery, never a named path: the payload has no stable location across
+    // releases (4.138 shipped lib/vscode/node_modules/@github/*, 4.149 ships
+    // @microsoft/copilot-sdk{,-linux-x64} there and no @github at all), so an
+    // assertion against one version's directory is exactly how a 215 MB package
+    // then shipped while every check reported green. The walk below mirrors the
+    // script's own rule (one pruned find, two root shapes) and reports sizes,
+    // ELF hits and stub bodies per root and per package.
     const out = sh(`
-      total=$(du -sb ${GITHUB_DIR} | cut -f1)
-      echo "TOTAL=$total"
-      echo "ELF=$(find ${GITHUB_DIR} -type f -exec grep -lFa -- $'\\x7fELF' {} + 2>/dev/null | wc -l)"
-      for p in ${GITHUB_DIR}/*/; do
-        n=$(jq -r '.name // "?"' "$p/package.json")
-        k=$(jq -r 'if has("bin") then "spawned" else "imported" end' "$p/package.json")
-        b=$(du -sb "$p" | cut -f1)
-        echo "PKG=$n/$k/$b"
+      find ${LIVE_VSCODE} \\( -type d -path '*/node_modules/@github' -o -type d -path '*/node_modules/@microsoft/copilot-sdk*' \\) -prune -print 2>/dev/null | sort | while IFS= read -r root; do
+        b=$(du -sb "$root" 2>/dev/null | cut -f1)
+        e=$(find "$root" -type f -exec grep -lFa -- $'\\x7fELF' {} + 2>/dev/null | wc -l)
+        printf 'ROOT\\t%s\\t%s\\t%s\\n' "$root" "\${b:-0}" "\${e:-0}"
+        if [ -f "$root/package.json" ]; then
+          pkgs=$(printf '%s\\n' "$root")
+        else
+          pkgs=$(for p in "$root"/*/; do p=\${p%/}; [ -f "$p/package.json" ] && printf '%s\\n' "$p"; done)
+        fi
+        while IFS= read -r pkg; do
+          [ -n "$pkg" ] || continue
+          n=$(jq -r '.name // empty' "$pkg/package.json" 2>/dev/null)
+          [ -n "$n" ] || n=$(basename "$pkg")
+          k=$(jq -r 'if has("bin") and (.bin != null) then "spawned" else "imported" end' "$pkg/package.json" 2>/dev/null)
+          [ -n "$k" ] || k=imported
+          v=$(jq -r '.version // "none"' "$pkg/package.json" 2>/dev/null)
+          pb=$(du -sb "$pkg" 2>/dev/null | cut -f1)
+          body=$(head -c 400 "$pkg/index.js" 2>/dev/null | tr '\\n' ' ')
+          printf 'PKG\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$n" "$k" "\${v:-none}" "\${pb:-0}" "$body"
+        done <<< "$pkgs"
       done`);
     assert.strictEqual(out.code, 0, out.stderr);
 
-    const total = Number(out.stdout.match(/TOTAL=(\d+)/)?.[1] ?? -1);
-    assert.ok(total > 0, `could not measure ${GITHUB_DIR}: ${out.stdout}`);
-    assert.ok(total < 2 * 1024 * 1024, `@github is ${total} bytes — a Copilot payload is back (132 MB before hardening)`);
+    const roots = [...out.stdout.matchAll(/^ROOT\t([^\t]+)\t(\d+)\t(\d+)$/gm)].map((m) => ({
+      path: m[1],
+      bytes: Number(m[2]),
+      elf: Number(m[3]),
+    }));
 
-    const elfs = Number(out.stdout.match(/ELF=(\d+)/)?.[1] ?? -1);
-    assert.strictEqual(elfs, 0, `no ELF may survive under ${GITHUB_DIR}: ${out.stdout}`);
+    // Zero roots is an honest pass ONLY when no shape exists on disk — a present
+    // shape that discovery fails to see is the bug, not a reason to skip.
+    const shapes = [LIVE_GH, LIVE_SDK, LIVE_SDK_X64].map((p) => ({
+      path: p,
+      exists: inContainer(['test', '-d', p]).code === 0,
+    }));
+    for (const shape of shapes) {
+      if (!shape.exists) continue;
+      assert.ok(
+        roots.some((r) => r.path === shape.path),
+        `discovery missed ${shape.path}: ${roots.map((r) => r.path).join(', ') || 'nothing found'}`,
+      );
+    }
+    if (!shapes.some((s) => s.exists)) {
+      assert.strictEqual(roots.length, 0, `no payload shape exists, yet discovery reported roots: ${roots.map((r) => r.path).join(', ')}`);
+      return;
+    }
 
-    // `@github/copilot-sdk` itself contains a slash, so the kind and the size
-    // are parsed from the RIGHT of the line, never split on the first '/'.
-    const pkgs = [...out.stdout.matchAll(/^PKG=(.+)$/gm)].map((m) => {
-      const parts = m[1].split('/');
-      const bytes = Number(parts.pop());
-      const kind = parts.pop();
-      return { name: parts.join('/'), kind, bytes };
-    });
-    assert.ok(pkgs.length >= 1, `expected the stubbed @github tree, got ${pkgs.length} packages`);
+    const total = roots.reduce((n, r) => n + r.bytes, 0);
+    for (const r of roots) {
+      assert.strictEqual(r.elf, 0, `no ELF may survive under ${r.path}: ${out.stdout}`);
+      assert.ok(r.bytes < 2 * 1024 * 1024, `${r.path} is ${r.bytes} bytes — a real Copilot payload is back`);
+    }
+    assert.ok(total < 2 * 1024 * 1024, `the Copilot payload totals ${total} bytes across ${roots.length} roots`);
 
-    // agentHostMain.js statically imports @github/copilot-sdk, so the deb that
-    // ships it must keep it — as an empty export, never deleted. (@github/copilot
-    // is referenced there too but is NOT in code-server 4.138's file list, so
-    // nothing may invent it: stubbing what ships is the rule, not a name list.)
-    const imported = pkgs.filter((p) => p.kind === 'imported').map((p) => p.name);
+    const pkgs = [...out.stdout.matchAll(/^PKG\t([^\t]+)\t(spawned|imported)\t([^\t]+)\t(\d+)\t(.*)$/gm)].map((m) => ({
+      name: m[1],
+      kind: m[2] as 'spawned' | 'imported',
+      version: m[3],
+      bytes: Number(m[4]),
+      body: m[5].trim(),
+    }));
+    assert.ok(pkgs.length >= 1, `discovery found ${roots.length} root(s) but no package inside them: ${out.stdout}`);
+
+    // 4.146 derives imported names from the bundle and writes one inert
+    // `module.exports.<Name>=function(){};` token per binding; the old
+    // empty-object shape remains valid only when no names were found.
+    const importedStub = /^(?:module\.exports=\{\}|(?:module\.exports\.[A-Za-z_$][A-Za-z0-9_$]*=function\(\)\{\};)+)$/;
+    for (const p of pkgs) {
+      // The writer's own marker: a real package (however small) never declares
+      // version 0.0.0, so this is what catches a payload the size ceilings miss.
+      assert.strictEqual(p.version, '0.0.0', `${p.name} is version '${p.version}' — the real package is back, not a stub`);
+      if (p.kind === 'spawned') {
+        assert.ok(p.bytes < 1024 * 1024, `${p.name} is ${p.bytes} bytes — the real spawned sidecar payload is back`);
+        assert.match(p.body, /process\.exit\(0\)/, `${p.name} does not exit 0 — a forced spawn would actually run: ${p.body}`);
+      } else {
+        assert.match(p.body, importedStub, `${p.name} is not an import stub: ${p.body}`);
+      }
+    }
+  });
+
+  test('@microsoft is a shared scope — its non-Copilot packages keep their real versions', { skip: SHIPPED_TREE && MS_PRESENT ? false : 'no @microsoft scope in the shipped tree' }, () => {
+    // The stubbing rule is narrow on purpose: @microsoft also carries VS Code's
+    // telemetry stack (1ds-*, applicationinsights-*, dynamicproto-js), and
+    // replacing those would break the workbench while every Copilot check
+    // reported green. This proves the narrowness against the real tree, so the
+    // "only copilot-sdk*" invariant is never merely asserted in a comment.
+    const out = sh(`
+      for p in ${LIVE_MS}/*/; do
+        p=\${p%/}
+        [ -f "$p/package.json" ] || continue
+        printf '%s\\t%s\\n' "$(jq -r '.name // "?"' "$p/package.json")" "$(jq -r '.version // "none"' "$p/package.json")"
+      done`);
+    assert.strictEqual(out.code, 0, out.stderr);
+
+    const rows = [...out.stdout.matchAll(/^(\S+)\t(\S+)$/gm)].map((m) => ({ name: m[1], version: m[2] }));
+    const others = rows.filter((r) => !/^@microsoft\/copilot-sdk/.test(r.name));
     assert.ok(
-      imported.includes('@github/copilot-sdk'),
-      `agentHost imports @github/copilot-sdk, so it must stay present as an import stub (have ${imported.join(', ') || 'nothing'})`,
+      others.length >= 1,
+      `@microsoft must still carry its non-Copilot packages — blanket-stubbing the scope would break the workbench: ${out.stdout}`,
     );
-
-    for (const { name, kind, bytes } of pkgs) {
-      assert.ok(bytes < 1024 * 1024, `${name} is ${bytes} bytes — the real ${kind} payload is back`);
-      const idx = sh(`cat ${GITHUB_DIR}/${name.split('/').pop()}/index.js`);
-      // 4.146 derives imported names from the bundle and writes one inert
-      // `module.exports.<Name>=function(){};` token per binding; the old
-      // empty-object shape remains valid only when no names were found.
-      const importedStub = /^(?:module\.exports=\{\}|(?:module\.exports\.[A-Za-z_$][A-Za-z0-9_$]*=function\(\)\{\};)+)$/;
-      assert.match(idx.stdout.trim(), kind === 'spawned' ? /process\.exit\(0\)/ : importedStub, `${name} is not a ${kind} stub: ${idx.stdout}`);
+    for (const r of others) {
+      assert.notStrictEqual(r.version, '0.0.0', `${r.name} was stubbed — only @microsoft/copilot-sdk* may be replaced`);
+    }
+    const ai = others.find((r) => r.name === '@microsoft/applicationinsights-core-js');
+    if (ai) {
+      assert.match(ai.version, /^\d+\.\d+/, `applicationinsights-core-js must keep its real version, got '${ai.version}'`);
     }
   });
 
@@ -484,15 +564,18 @@ describe('IDE hardening — boot sync stamp guard', { skip: HEAVY_SKIP || (inCon
 /**
  * A faithful mirror of the shipped tree: the real built-in package.json files
  * (so ids and declared dependencies are exactly what code-server ships), plus
- * a synthetic @github tree holding a large payload in every package shape.
- * `truncate` gives the size check something to measure without writing 400 MB.
+ * BOTH payload shapes a release has shipped — the legacy `@github` scope AND
+ * the 4.149 `@microsoft/copilot-sdk*` packages — each holding a large payload.
+ * The shared `@microsoft` scope also carries a real `applicationinsights-core-js`
+ * so "stub only copilot-sdk*, never blanket the scope" is proven, not assumed.
+ * `truncate` gives the size checks something to measure without writing 400 MB.
  */
 const BUILD = `
 set -eu
 ROOT=${TMP}/cs
 SAVED=${TMP}/saved
 rm -rf ${TMP}
-mkdir -p "$ROOT/lib/vscode/extensions/node_modules" "$ROOT/lib/vscode/node_modules/@github" "$SAVED"
+mkdir -p "$ROOT/lib/vscode/extensions/node_modules" "$ROOT/lib/vscode/node_modules/@github" "$ROOT/lib/vscode/node_modules/@microsoft" "$SAVED"
 for d in ${EXT_DIR}/*/; do
   b=$(basename "$d")
   [ -f "$d/package.json" ] || continue
@@ -511,15 +594,35 @@ truncate -s 130000000 "$G/copilot-linux-x64/bin/copilot"
 mkdir -p "$G/copilot-sdk-linux-x64/definitions"
 printf '{"name":"@github/copilot-sdk-linux-x64","version":"1.0.15-preview.4","os":["linux"],"cpu":["x64"]}' > "$G/copilot-sdk-linux-x64/package.json"
 truncate -s 132000000 "$G/copilot-sdk-linux-x64/definitions/blob.bin"
+M="$ROOT/lib/vscode/node_modules/@microsoft"
+mkdir -p "$M/copilot-sdk/dist/cjs"
+printf '{"name":"@microsoft/copilot-sdk","version":"2.0.3","main":"./dist/cjs/index.js"}' > "$M/copilot-sdk/package.json"
+truncate -s 4595457 "$M/copilot-sdk/dist/cjs/index.js"
+mkdir -p "$M/copilot-sdk-linux-x64"
+printf '{"name":"@microsoft/copilot-sdk-linux-x64","version":"2.0.3","os":["linux"],"cpu":["x64"]}' > "$M/copilot-sdk-linux-x64/package.json"
+truncate -s 215493594 "$M/copilot-sdk-linux-x64/binary.node"
+# a sibling in the SAME scope that is NOT Copilot: must never be stubbed
+mkdir -p "$M/applicationinsights-core-js"
+printf '{"name":"@microsoft/applicationinsights-core-js","version":"3.3.7","main":"index.js"}' > "$M/applicationinsights-core-js/package.json"
+printf 'module.exports={}\\n' > "$M/applicationinsights-core-js/index.js"
 # a built-in that is NOT in the keep-list: must be pruned
 mkdir -p "$ROOT/lib/vscode/extensions/ms-python.brand-new"
 printf '{"name":"brand-new","publisher":"ms-python","version":"1.0.0"}' > "$ROOT/lib/vscode/extensions/ms-python.brand-new/package.json"
-echo "BUILT github=$(du -sb "$G" | cut -f1)"
+echo "BUILT github=$(du -sb "$G" | cut -f1) microsoft=$(du -sb "$M" | cut -f1)"
 `;
 
 const ROOT = `${TMP}/cs`;
 const SAVED = `${TMP}/saved`;
 const GH = `${ROOT}/lib/vscode/node_modules/@github`;
+const MS = `${ROOT}/lib/vscode/node_modules/@microsoft`;
+const SDK = `${MS}/copilot-sdk`;
+const SDK_X64 = `${MS}/copilot-sdk-linux-x64`;
+const SDK_FAB = `${MS}/copilot-sdk-fabricated-2099`;
+// A SECOND @github scope OUTSIDE the pruned extension dirs, used to prove the
+// whole-payload ceiling across two roots that each stay under the per-root
+// limit. BUILD creates only its `node_modules` parent; the 2 MiB row's
+// `mkdir -p` creates the scope dir itself.
+const EXT_GH = `${ROOT}/lib/vscode/extensions/node_modules/@github`;
 
 describe('IDE hardening — enforcement (synthetic tree)', { skip: HEAVY_SKIP || (READY && SHIPPED_TREE ? false : 'needs the script and a shipped tree in the container') }, () => {
   before(() => {
@@ -559,30 +662,52 @@ describe('IDE hardening — enforcement (synthetic tree)', { skip: HEAVY_SKIP ||
     assert.strictEqual(hardenExit(healed), 0, `could not re-apply after capture: ${healed.stdout}`);
   });
 
-  test('apply stubs every @github package by STRUCTURE, including a name it cannot know', () => {
+  test('apply stubs every discovered Copilot package by STRUCTURE, including names it cannot know', () => {
     const out = sh(`
       mkdir -p ${GH}/copilot-fabricated-2099
       printf '{"name":"@github/copilot-fabricated-2099","version":"9.9.9","main":"index.js"}' > ${GH}/copilot-fabricated-2099/package.json
       truncate -s 140000000 ${GH}/copilot-fabricated-2099/payload.bin
+      mkdir -p ${SDK_FAB}
+      printf '{"name":"@microsoft/copilot-sdk-fabricated-2099","version":"9.9.9","main":"index.js"}' > ${SDK_FAB}/package.json
+      truncate -s 140000000 ${SDK_FAB}/payload.bin
       WSD_CODE_SERVER_ROOT=${ROOT} WSD_IDE_BUILTIN_DIR=${SAVED} ${SCRIPT} apply > /dev/null || { echo "APPLY FAILED"; exit 1; }
-      echo "TOTAL=$(du -sb ${GH} | cut -f1)"
-      echo "FABRICATED=$(cat ${GH}/copilot-fabricated-2099/index.js)"
-      echo "BIN=$(jq -c .bin ${GH}/copilot-linux-x64/package.json)"`);
+      echo "TOTAL_GH=$(du -sb ${GH} | cut -f1)"
+      echo "TOTAL_SDK_FAB=$(du -sb ${SDK_FAB} | cut -f1)"
+      echo "FABRICATED_GH=$(cat ${GH}/copilot-fabricated-2099/index.js)"
+      echo "FABRICATED_SDK=$(cat ${SDK_FAB}/index.js)"
+      echo "BIN=$(jq -c .bin ${GH}/copilot-linux-x64/package.json)"
+      echo "AI_VERSION=$(jq -r .version ${MS}/applicationinsights-core-js/package.json)"`);
     assert.strictEqual(out.code, 0, out.stderr);
 
-    const total = Number(out.stdout.match(/TOTAL=(\d+)/)?.[1] ?? -1);
+    const ghTotal = Number(out.stdout.match(/TOTAL_GH=(\d+)/)?.[1] ?? -1);
     assert.ok(
-      total > 0 && total < 2 * 1024 * 1024,
-      `a package the named list never knew about survived: @github is ${total} bytes (was 403 MB before apply)`,
+      ghTotal > 0 && ghTotal < 2 * 1024 * 1024,
+      `a package the named list never knew about survived: @github is ${ghTotal} bytes (was 403 MB before apply)`,
+    );
+    const sdkTotal = Number(out.stdout.match(/TOTAL_SDK_FAB=(\d+)/)?.[1] ?? -1);
+    assert.ok(
+      sdkTotal > 0 && sdkTotal < 2 * 1024 * 1024,
+      `a @microsoft/copilot-sdk* package the named list never knew about survived: ${sdkTotal} bytes`,
     );
     assert.strictEqual(
-      out.stdout.match(/FABRICATED=(.*)/)?.[1]?.trim(),
+      out.stdout.match(/FABRICATED_GH=(.*)/)?.[1]?.trim(),
       'module.exports={}',
-      'a package with no `bin` must be replaced by an empty-export stub',
+      'a @github package with no `bin` must be replaced by an empty-export stub',
+    );
+    assert.strictEqual(
+      out.stdout.match(/FABRICATED_SDK=(.*)/)?.[1]?.trim(),
+      'module.exports={}',
+      'a @microsoft/copilot-sdk* package with no `bin` must be replaced by an empty-export stub',
     );
     // the REAL bin name must be preserved: a stub published under a synthesised
     // name leaves the command VS Code spawns by dangling
     assert.match(out.stdout, /"github-copilot":"index\.js"/, `the declared bin name must be kept: ${out.stdout}`);
+    // the shared @microsoft scope is a SHARED scope: only copilot-sdk* is stubbed
+    assert.strictEqual(
+      out.stdout.match(/AI_VERSION=(.*)/)?.[1]?.trim(),
+      '3.3.7',
+      `only @microsoft/copilot-sdk* may be replaced — applicationinsights-core-js was stubbed: ${out.stdout}`,
+    );
   });
 
   test('apply prunes built-ins outside the keep-list, including the two the old delete-list missed', () => {
@@ -635,17 +760,26 @@ describe('IDE hardening — enforcement (synthetic tree)', { skip: HEAVY_SKIP ||
   );
 
   expectRejected(
-    'an imported @github package grows past 64 KiB',
-    `truncate -s 200000 ${GH}/copilot-sdk/big.js`,
-    `rm -f ${GH}/copilot-sdk/big.js`,
-    /I3: the imported package .* is \d+ bytes \(>= 64 KiB\)/,
+    'an imported @microsoft/copilot-sdk grows past 64 KiB',
+    `truncate -s 200000 ${SDK}/big.js`,
+    `rm -f ${SDK}/big.js`,
+    /I3: the imported package @microsoft\/copilot-sdk is \d+ bytes \(>= 64 KiB\)/,
   );
 
+  // The per-root ceiling is the first thing I2 checks, so a single oversized
+  // root can never reach the whole-payload message. The ceiling that matters in
+  // practice is the TOTAL: two roots that each sit under 2 MiB still add up to a
+  // real payload, which is exactly the shape that shipped (a 135 MB @github
+  // scope inside the Copilot extension plus a 215 MB @microsoft one beside the
+  // workbench). EXT_GH is a second @github scope outside the pruned extension
+  // dirs, so this stays a two-root proof.
   expectRejected(
-    'the @github tree total blows the ceiling',
-    `mkdir -p ${GH}/copilot/bulk && truncate -s 3000000 ${GH}/copilot/bulk/x.bin`,
-    `rm -rf ${GH}/copilot/bulk`,
-    /I2: .* is \d+ bytes \(>= 2 MiB\)/,
+    'the whole Copilot payload blows the ceiling across two roots',
+    `mkdir -p ${GH}/copilot/bulk ${EXT_GH}/evil
+     truncate -s 1200000 ${GH}/copilot/bulk/x.bin
+     truncate -s 1200000 ${EXT_GH}/evil/y.bin`,
+    `rm -rf ${GH}/copilot/bulk ${EXT_GH}/evil`,
+    /I2: the Copilot payload totals \d+ bytes \(>= 2 MiB\)/,
   );
 
   expectRejected(
@@ -662,27 +796,35 @@ describe('IDE hardening — enforcement (synthetic tree)', { skip: HEAVY_SKIP ||
     /I1: .*\/extensions\/copilot exists/,
   );
 
+  // Size ceilings + ELF-free are NOT enough: a real Copilot SDK that is small
+  // (a native-free release, a partial dpkg restore) fits under both and would
+  // slip through a purely size-based check. The writer's `version: "0.0.0"`
+  // marker is the structural proof that a package is a stub, so a genuine one
+  // is refused whatever its size.
   expectRejected(
-    '@github is deleted instead of stubbed (agentHost imports it)',
-    `rm -rf ${GH}`,
-    `mkdir -p ${GH}/copilot ${GH}/copilot-sdk ${GH}/copilot-linux-x64
-     printf '{"name":"@github/copilot","version":"0.0.0","main":"index.js"}' > ${GH}/copilot/package.json
-     printf 'module.exports={}\\n' > ${GH}/copilot/index.js
-     printf '{"name":"@github/copilot-sdk","version":"0.0.0","main":"index.js"}' > ${GH}/copilot-sdk/package.json
-     printf 'module.exports={}\\n' > ${GH}/copilot-sdk/index.js
-     printf '{"name":"@github/copilot-linux-x64","version":"0.0.0","main":"index.js","bin":{"github-copilot":"index.js"}}' > ${GH}/copilot-linux-x64/package.json
-     printf '#!/usr/bin/env node\\nprocess.exit(0)\\n' > ${GH}/copilot-linux-x64/index.js`,
-    /I2: .*@github is missing/,
+    'a REAL Copilot package comes back at stub size',
+    `rm -rf ${TMP}/sdk-away
+     mv ${SDK} ${TMP}/sdk-away
+     mkdir -p ${SDK}
+     printf '{"name":"@microsoft/copilot-sdk","version":"2.0.3","main":"index.js"}' > ${SDK}/package.json
+     printf 'module.exports={}\\n' > ${SDK}/index.js`,
+    `rm -rf ${SDK}
+     mv ${TMP}/sdk-away ${SDK}`,
+    /I2: the real Copilot package @microsoft\/copilot-sdk is back \(version '2\.0\.3'/,
   );
 
-  test('apply reads named @github imports from the bundle and verify accepts them', () => {
+  test('apply reads named @microsoft/copilot-sdk imports from the bundle and verify accepts them', () => {
+    // 4.149's bundle statically imports five names from @microsoft/copilot-sdk;
+    // a stub that exports {} satisfies "no real payload" while breaking the IDE
+    // at load time. The named-export derivation must therefore read the shape
+    // that actually ships, not the retired @github one.
     const bundle = `${ROOT}/lib/vscode/agentHostMain.js`;
     const planted = sh(`
       mkdir -p ${ROOT}/lib/vscode
-      printf '%s\\n' 'import{CopilotClient:BG,RuntimeConnection:qG}from"@github/copilot-sdk"' > ${bundle}
+      printf '%s\\n' 'import{CopilotClient:BG,RuntimeConnection:qG}from"@microsoft/copilot-sdk"' > ${bundle}
       WSD_CODE_SERVER_ROOT=${ROOT} WSD_IDE_BUILTIN_DIR=${SAVED} ${SCRIPT} apply > /dev/null
       echo "APPLY_EXIT=$?"
-      echo "SDK=$(cat ${GH}/copilot-sdk/index.js)"
+      echo "SDK=$(cat ${SDK}/index.js)"
       WSD_CODE_SERVER_ROOT=${ROOT} WSD_IDE_BUILTIN_DIR=${SAVED} ${SCRIPT} verify > /dev/null
       echo "VERIFY_EXIT=$?"
     `);
@@ -713,11 +855,75 @@ describe('IDE hardening — enforcement (synthetic tree)', { skip: HEAVY_SKIP ||
   expectRejected(
     'a named-import stub exports an empty object (code-server would fail to load)',
     `mkdir -p ${ROOT}/lib/vscode
-     printf '%s\\n' 'import{CopilotClient:BG,RuntimeConnection:qG}from"@github/copilot-sdk"' > ${ROOT}/lib/vscode/agentHostMain.js
-     printf 'module.exports={}\\n' > ${GH}/copilot-sdk/index.js`,
+     printf '%s\\n' 'import{CopilotClient:BG,RuntimeConnection:qG}from"@microsoft/copilot-sdk"' > ${ROOT}/lib/vscode/agentHostMain.js
+     printf 'module.exports={}\\n' > ${SDK}/index.js`,
     `rm -f ${ROOT}/lib/vscode/agentHostMain.js`,
-    /I3: @github\/copilot-sdk\/index\.js does not export the required named binding CopilotClient/,
+    /I3: @microsoft\/copilot-sdk\/index\.js does not export the required named binding CopilotClient/,
   );
+
+  // 4.149 ships NO @github at all, and a future release may ship neither shape.
+  // Absence must therefore be a NO-OP, not a build break: apply and verify exit
+  // 0 and — the subtle half — apply never FABRICATES an @github or @microsoft
+  // directory the deb does not carry. Every payload root is moved aside, so a
+  // stub writer that assumed the path would recreate it and the FABRICATED probe
+  // would catch it. The index increments for every entry (moved or not) so the
+  // restore loop lines up without a map file.
+  test('apply and verify no-op on a tree that ships NO Copilot payload', () => {
+    const out = sh(
+      `
+      rm -rf ${TMP}/copilot-away
+      mkdir -p ${TMP}/copilot-away
+      i=0
+      moved=0
+      for p in ${EXT_GH} ${GH} ${SDK} ${SDK_X64} ${SDK_FAB}; do
+        if [ -e "$p" ]; then
+          mv "$p" ${TMP}/copilot-away/$i
+          moved=$((moved + 1))
+        fi
+        i=$((i + 1))
+      done
+      echo "MOVED=$moved"
+      for p in ${EXT_GH} ${GH} ${SDK} ${SDK_X64} ${SDK_FAB}; do
+        [ -e "$p" ] && echo "STILL=$p"
+      done
+
+      WSD_CODE_SERVER_ROOT=${ROOT} WSD_IDE_BUILTIN_DIR=${SAVED} ${SCRIPT} apply
+      echo "APPLY_EXIT=$?"
+      for p in ${EXT_GH} ${GH} ${SDK} ${SDK_X64} ${SDK_FAB}; do
+        [ -e "$p" ] && echo "FABRICATED=$p"
+      done
+
+      WSD_CODE_SERVER_ROOT=${ROOT} WSD_IDE_BUILTIN_DIR=${SAVED} ${SCRIPT} verify
+      echo "VERIFY_EXIT=$?"
+
+      i=0
+      for p in ${EXT_GH} ${GH} ${SDK} ${SDK_X64} ${SDK_FAB}; do
+        if [ -e "${TMP}/copilot-away/$i" ]; then
+          mkdir -p "$(dirname "$p")"
+          mv "${TMP}/copilot-away/$i" "$p"
+        fi
+        i=$((i + 1))
+      done
+      rm -rf ${TMP}/copilot-away
+
+      WSD_CODE_SERVER_ROOT=${ROOT} WSD_IDE_BUILTIN_DIR=${SAVED} ${SCRIPT} apply > /dev/null
+      WSD_CODE_SERVER_ROOT=${ROOT} WSD_IDE_BUILTIN_DIR=${SAVED} ${SCRIPT} verify; echo "HEAL_EXIT=$?"
+    `,
+      120_000,
+    );
+    assert.strictEqual(out.code, 0, out.stderr);
+    assert.match(out.stdout, /MOVED=5/, `every payload root must be moved aside: ${out.stdout}`);
+    assert.doesNotMatch(out.stdout, /STILL=/, `a payload root was not moved: ${out.stdout}`);
+    assert.match(
+      out.stdout,
+      /APPLY_EXIT=0/,
+      `apply must no-op, not fail, when nothing is discovered: ${out.stdout}${out.stderr}`,
+    );
+    assert.match(out.stdout, /no Copilot payload discovered/i, `apply must say it discovered nothing: ${out.stdout}`);
+    assert.doesNotMatch(out.stdout, /FABRICATED=/, `apply fabricated a Copilot dir the tree does not carry: ${out.stdout}`);
+    assert.match(out.stdout, /VERIFY_EXIT=0/, `verify must no-op on an absent payload: ${out.stdout}${out.stderr}`);
+    assert.match(out.stdout, /HEAL_EXIT=0/, `the tree did not heal after restoring the payload: ${out.stdout}${out.stderr}`);
+  });
 
   test('verify exits 0 and writes NOTHING when the extensions tree is absent', () => {
     // component-updates.test.ts installs fake code-server debs whose payload is

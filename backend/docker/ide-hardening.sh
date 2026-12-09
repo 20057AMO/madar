@@ -6,9 +6,10 @@
 # pristine /usr/lib/code-server. code-server-update.ts (interactive update) and
 # updates-boot.ts (boot re-apply) both run it at runtime, so anything that is not
 # re-applied after a dpkg install silently resurrects the whole Copilot payload
-# (127 MB of native binaries under @github alone) and the ~270 MB RAM sidecar it
-# spawns on every boot. One script, called from the image build, from every dpkg
-# call site and from the boot sync, is the only shape that stays correct across a
+# (215 MB of native binaries under @microsoft/copilot-sdk-linux-x64 alone on
+# 4.149; ~127 MB under @github on 4.138) and the ~270 MB RAM sidecar it spawns
+# on every boot. One script, called from the image build, from every dpkg call
+# site and from the boot sync, is the only shape that stays correct across a
 # version bump.
 #
 # Modes
@@ -20,8 +21,9 @@
 #            populated, because a capture that silently no-oped (absent tree)
 #            would otherwise reach `verify`, which no-ops on the same condition,
 #            and a broken image would build green.
-#   apply    Restore that closure, re-apply the keep-list slimming, write the
-#            @github Copilot stubs. Idempotent.
+#   apply    Restore that closure, re-apply the keep-list slimming, and replace
+#            every DISCOVERED Copilot package with a stub (a release that ships
+#            none is a no-op, never an error). Idempotent.
 #   verify   Assert every invariant; exit 1 with a precise message on violation.
 #
 # The closure is COMPUTED, not named. vscode.git declares
@@ -44,8 +46,8 @@
 set -uo pipefail
 
 CS_ROOT="${WSD_CODE_SERVER_ROOT:-/usr/lib/code-server}"
-EXT_DIR="$CS_ROOT/lib/vscode/extensions"
-GITHUB_DIR="$CS_ROOT/lib/vscode/node_modules/@github"
+VSCODE_ROOT="$CS_ROOT/lib/vscode"
+EXT_DIR="$VSCODE_ROOT/extensions"
 SAVED_DIR="${WSD_IDE_BUILTIN_DIR:-/opt/madar/ide-builtin}"
 
 # Built-in extension ids (publisher.name) Madar keeps. A KEEP-list, not a
@@ -130,26 +132,85 @@ builtin_map() {
 map_dir() { awk -F'\t' -v id="$1" '$1 == id { print $2; exit }'; }
 map_has() { awk -F'\t' -v id="$1" '$1 == id { found = 1 } END { exit !found }'; }
 
-github_named_exports() {
-  local scan_root="$CS_ROOT/lib/vscode"
-  [ -d "$scan_root" ] || return 0
+# ── Copilot payload discovery ──────────────────────────────────────────────
+# The payload has NO stable path across releases. code-server 4.138 shipped
+# lib/vscode/node_modules/@github/{copilot,copilot-sdk,copilot-sdk-linux-x64};
+# 4.149 ships @microsoft/copilot-sdk{,-linux-x64} there and NO @github at all
+# (the only @github left sits inside the GitHub.copilot-chat extension, which
+# the keep-list prunes). Naming one version's directory is exactly how a 127 MB
+# package then a 215 MB one each shipped while every named check stayed green.
+# Discovery therefore enumerates both shapes at ANY depth under lib/vscode, and
+# a release that ships neither is a tolerated no-op — never a build break.
+#
+# One pruned find, two root shapes:
+#   .../node_modules/@github                 → a SCOPE dir: stub each package in it
+#   .../node_modules/@microsoft/copilot-sdk* → a PACKAGE dir: stub it itself
+# `-prune` stops descent AT the match, so a scope is never walked into twice and
+# a package's own nested node_modules is never reported as a second root. The
+# manifest — not the name — decides which shape a root is.
+copilot_roots() {
+  [ -d "$VSCODE_ROOT" ] || return 0
+  find "$VSCODE_ROOT" \
+    \( -type d -path '*/node_modules/@github' -o -type d -path '*/node_modules/@microsoft/copilot-sdk*' \) \
+    -prune -print 2>/dev/null | sort
+}
+
+copilot_root_is_package() { [ -f "$1/package.json" ]; }
+
+# Every package to stub, one dir per line. Takes the roots from `copilot_roots`
+# as $1 so a whole checker costs ONE tree walk.
+copilot_packages() {
+  local roots="$1" root p
+  while IFS= read -r root; do
+    [ -n "$root" ] || continue
+    if copilot_root_is_package "$root"; then
+      printf '%s\n' "$root"
+      continue
+    fi
+    for p in "$root"/*/; do
+      p="${p%/}"
+      [ -f "$p/package.json" ] && printf '%s\n' "$p"
+    done
+  done <<< "$roots"
+}
+
+# Package name from a package DIR (manifest first, dir name as fallback).
+copilot_pkg_name() {
+  local name
+  name=$(jq -r '.name // empty' "$1/package.json" 2>/dev/null)
+  [ -n "$name" ] || name=$(basename "$1")
+  printf '%s\n' "$name"
+}
+
+# The named bindings the code-server bundle imports STATICALLY from a Copilot
+# package, per package, so an imported stub exports exactly what the bundle
+# destructures (4.149's bundle imports five names from @microsoft/copilot-sdk).
+# Discovered roots are skipped: they are the stubs being verified, not evidence.
+copilot_named_exports() {
+  [ -d "$VSCODE_ROOT" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
-  python3 - "$scan_root" "$GITHUB_DIR" <<'PY' | sort -u
+  python3 - "$VSCODE_ROOT" "$1" <<'PY' | sort -u
 import os
 import re
 import sys
 
-root, skip = sys.argv[1], os.path.realpath(sys.argv[2])
+root = sys.argv[1]
+skips = [os.path.realpath(p) for p in sys.argv[2].splitlines() if p]
+spec = r'((?:@github/[A-Za-z0-9._-]+)|(?:@microsoft/copilot-sdk[A-Za-z0-9._-]*))'
 patterns = [
-    re.compile(r'(?:import|export)\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*)?\{([^}]*)\}\s*from\s*(["\'])(@github/[A-Za-z0-9._-]+)\2', re.S),
-    re.compile(r'(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*(["\'])(@github/[A-Za-z0-9._-]+)\2\s*\)', re.S),
+    re.compile(r'(?:import|export)\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*)?\{([^}]*)\}\s*from\s*(["\'])' + spec + r'\2', re.S),
+    re.compile(r'(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*(["\'])' + spec + r'\2\s*\)', re.S),
 ]
 valid = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*\Z')
+
+
+def skipped(path):
+    real = os.path.realpath(path)
+    return any(real == s or real.startswith(s + os.sep) for s in skips)
+
+
 for dirpath, dirnames, filenames in os.walk(root):
-    here = os.path.realpath(dirpath)
-    if here == skip or here.startswith(skip + os.sep):
-        dirnames[:] = []
-        continue
+    dirnames[:] = [d for d in dirnames if not skipped(os.path.join(dirpath, d))]
     for filename in filenames:
         if not filename.endswith(('.js', '.mjs', '.cjs')):
             continue
@@ -194,15 +255,15 @@ cmd_capture() {
   # them (not just vscode.git) means any kept extension's own
   # extensionDependencies are captured too, so the closure cannot fall behind a
   # future built-in.
-  local -a roots=() queue=() seen=() ids=()
+  local -a closure_roots=() queue=() seen=() ids=()
   while IFS= read -r id; do
     [ -n "$id" ] || continue
-    printf '%s\n' "$map" | map_has "$id" && roots+=("$id")
+    printf '%s\n' "$map" | map_has "$id" && closure_roots+=("$id")
   done < <(keep_ids)
 
-  [ "${#roots[@]}" -gt 0 ] || fail "no keep-list extension resolved in the pristine tree (map has $(printf '%s\n' "$map" | wc -l) dirs) — the keep list does not match this code-server version"
+  [ "${#closure_roots[@]}" -gt 0 ] || fail "no keep-list extension resolved in the pristine tree (map has $(printf '%s\n' "$map" | wc -l) dirs) — the keep list does not match this code-server version"
 
-  queue=("${roots[@]}")
+  queue=("${closure_roots[@]}")
   while [ "${#queue[@]}" -gt 0 ]; do
     id="${queue[0]}"
     queue=("${queue[@]:1}")
@@ -233,63 +294,65 @@ cmd_capture() {
   log "captured the restore closure ($copied dirs, ${#ids[@]} ids): ${ids[*]}"
 }
 
-# ── @github stubs ──────────────────────────────────────────────────────────
-# VS Code 1.138's prebuilt agentHost STATICALLY imports @github/copilot and
-# @github/copilot-sdk, so deleting the whole tree logs a fatal
-# ERR_MODULE_NOT_FOUND at every boot. Every package under @github is therefore
-# REPLACED by a stub (rm -rf + recreate, so no leftover dist bundles survive),
-# and the flavour is chosen structurally from each package.json rather than from
-# its name: a package that declares `bin` is SPAWNED as an executable, so its
-# stub exits 0; everything else is imported, so its stub exports the named
-# bindings the code-server bundle imports statically, or {} when none exist.
+# ── Copilot payload stubs ──────────────────────────────────────────────────
+# The code-server bundle STATICALLY imports these packages, so deleting them
+# logs a fatal ERR_MODULE_NOT_FOUND at every boot. Every DISCOVERED package is
+# therefore REPLACED by a stub (rm -rf + recreate, so no leftover dist bundle
+# survives), and the flavour is chosen structurally from that package's own
+# manifest rather than from its name: a package that declares `bin` is SPAWNED
+# as an executable, so its stub exits 0; everything else is imported, so its
+# stub exports the names the bundle imports statically, or {} when there are
+# none.
 #
-# Name-based stubbing was tried first and was wrong: code-server 4.138 ships a
-# FOURTH package, @github/copilot-sdk-linux-x64 (127 MB of native payload) that
-# the named list never touched — 442 MB of /usr/lib/code-server instead of the
-# intended ~330 MB, while every named check still passed green. Stubbing the
-# whole tree is what makes this survive the next package rename.
 # `spawned` when the package declares `bin` (it is executed, so the stub must
 # exit 0 immediately), `imported` otherwise (the stub must export the named
 # bindings discovered in the bundle, or {} when none are discoverable).
-# SINGLE definition, shared by the writer and the checker below: as two
+# SINGLE definition, shared by the writer and the checkers below: as two
 # hand-written jq expressions they disagreed on a package with no `bin` field at
 # all — the writer emitted an import stub while the checker demanded an exit
-# stub, and the build failed on its own invariant. The writer and the checker
+# stub, and the build failed on its own invariant. The writer and the checkers
 # must never be allowed to define "what a correct stub is" separately.
-github_stub_kind() {
+copilot_stub_kind() {
   jq -r 'if has("bin") and (.bin != null) then "spawned" else "imported" end' "$1" 2>/dev/null \
     || echo "imported"
 }
 
 # Every bin name of a `spawned` package points at the same exit-0 index.js.
-# Only valid when github_stub_kind said `spawned`.
-github_stub_bin_json() {
+# Only valid when copilot_stub_kind said `spawned`.
+copilot_stub_bin_json() {
   jq -c 'if (.bin | type) == "string" then {(.bin): "index.js"} else (.bin | with_entries(.value = "index.js")) end' "$1" 2>/dev/null
 }
 
-write_github_stubs() {
-  mkdir -p "$GITHUB_DIR" || { log "warning: cannot create $GITHUB_DIR"; return 1; }
+# Writes the stubs for every package under the discovered roots ($1). A tree
+# that ships no Copilot payload is a NO-OP with one log line: it must never
+# fabricate an @github or @microsoft directory the deb does not carry.
+write_copilot_stubs() {
+  local roots="$1" packages named_map
+  packages=$(copilot_packages "$roots")
+  if [ -z "$packages" ]; then
+    log "no Copilot payload discovered under $VSCODE_ROOT — nothing to stub"
+    return 0
+  fi
+  named_map=$(copilot_named_exports "$roots")
 
-  local pkg name kind bin_json named_map exports sym stub_body
-  named_map=$(github_named_exports)
-  for pkg in "$GITHUB_DIR"/*/; do
-    [ -d "$pkg" ] || continue
-    name=$(jq -r '.name // empty' "$pkg/package.json" 2>/dev/null)
-    [ -n "$name" ] || name="$(basename "$pkg")"
-    kind=$(github_stub_kind "$pkg/package.json")
+  local pkg name kind bin_json exports sym stub_body stubbed=0
+  while IFS= read -r pkg; do
+    [ -n "$pkg" ] || continue
+    name=$(copilot_pkg_name "$pkg")
+    kind=$(copilot_stub_kind "$pkg/package.json")
     bin_json=""
-    # Read the REAL bin map before the package.json is replaced: the command
-    # name VS Code spawns by is whatever this declares (copilot-linux-x64 says
-    # `github-copilot`, not `@github/copilot-linux-x64`), and a stub published
+    # Read the REAL bin map before the manifest is replaced: the command name
+    # the host spawns by is whatever this declares (copilot-linux-x64 says
+    # `github-copilot`, not @github/copilot-linux-x64), and a stub published
     # under a synthesised name leaves the original entry dangling.
-    [ "$kind" = "spawned" ] && bin_json=$(github_stub_bin_json "$pkg/package.json")
-    rm -rf "$pkg" || { log "warning: could not replace the @github package $name"; continue; }
-    mkdir -p "$pkg" || { log "warning: could not recreate the @github package $name"; continue; }
+    [ "$kind" = "spawned" ] && bin_json=$(copilot_stub_bin_json "$pkg/package.json")
+    rm -rf "$pkg" || { log "warning: could not replace the Copilot package $name"; continue; }
+    mkdir -p "$pkg" || { log "warning: could not recreate the Copilot package $name"; continue; }
     if [ "$kind" = "spawned" ]; then
       printf '{"name":"%s","version":"0.0.0","main":"index.js","bin":%s}\n' "$name" "$bin_json" > "$pkg/package.json"
       printf '#!/usr/bin/env node\nprocess.exit(0)\n' > "$pkg/index.js"
       chmod +x "$pkg/index.js"
-      log "stubbed the spawned @github package $name (bin $(jq -r '.bin | if type == "string" then . else keys | join(",") end' "$pkg/package.json"))"
+      log "stubbed the spawned Copilot package $name (bin $(jq -r '.bin | if type == "string" then . else keys | join(",") end' "$pkg/package.json"))"
     else
       exports=$(printf '%s\n' "$named_map" | awk -F'\t' -v want="$name" '$1 == want { print $2 }' | sort -u | paste -sd, -)
       stub_body=""
@@ -300,9 +363,11 @@ write_github_stubs() {
       [ -n "$stub_body" ] || stub_body='module.exports={}'
       printf '{"name":"%s","version":"0.0.0","main":"index.js"}\n' "$name" > "$pkg/package.json"
       printf '%s\n' "$stub_body" > "$pkg/index.js"
-      log "stubbed the imported @github package $name"
+      log "stubbed the imported Copilot package $name"
     fi
-  done
+    stubbed=$((stubbed + 1))
+  done <<< "$packages"
+  log "stubbed $stubbed Copilot package(s) across $(printf '%s\n' "$roots" | grep -c .) payload root(s)"
   return 0
 }
 
@@ -337,9 +402,10 @@ cmd_apply() {
     if rm -rf "$d" 2>/dev/null; then pruned=$((pruned + 1)); fi
   done <<< "$map"
 
-  write_github_stubs || log "warning: the @github stubs could not be written"
+  local roots; roots=$(copilot_roots)
+  write_copilot_stubs "$roots" || log "warning: the Copilot stubs could not be written"
 
-  log "apply OK — closure restored: $restored, pruned: $pruned, built-in dirs: $(builtin_map | wc -l)"
+  log "apply OK — closure restored: $restored, pruned: $pruned, Copilot roots: $(printf '%s\n' "$roots" | grep -c .), built-in dirs: $(builtin_map | wc -l)"
 }
 
 # ── verify ─────────────────────────────────────────────────────────────────
@@ -348,52 +414,69 @@ check_i1_copilot_absent() {
   return 0
 }
 
-check_i2_sidecar_stubbed() {
-  # Tree-wide, NOT per package name: `find` for the ELF magic is the property
-  # that matters (a spawned binary is an ELF, whatever the package is called),
-  # and the total-size ceiling is what catches a package the named list missed.
-  [ -d "$GITHUB_DIR" ] || fail "I2: $GITHUB_DIR is missing — @github must be stubbed, never simply deleted (agentHost imports it)"
-  local elf total
-  elf=$(find "$GITHUB_DIR" -type f -exec grep -lFa -- "$ELF_MAGIC" {} + 2>/dev/null | head -3)
-  [ -z "$elf" ] || fail "I2: an ELF executable is present under $GITHUB_DIR ($elf) — a real Copilot binary payload is back"
-  total=$(dir_bytes "$GITHUB_DIR")
-  [ -n "$total" ] || fail "I2: cannot measure $GITHUB_DIR"
-  [ "$total" -lt 2097152 ] || fail "I2: $GITHUB_DIR is $total bytes (>= 2 MiB) — a real Copilot payload survived (a package outside the named set?)"
-  local pkg name kind bytes
-  for pkg in "$GITHUB_DIR"/*/; do
-    [ -d "$pkg" ] || continue
-    [ -f "$pkg/package.json" ] || fail "I2: $(basename "$pkg") has no package.json — an import of it would fail"
-    name=$(jq -r '.name // empty' "$pkg/package.json" 2>/dev/null)
-    [ -n "$name" ] || fail "I2: $(basename "$pkg")/package.json declares no name"
-    [ "$(github_stub_kind "$pkg/package.json")" = "spawned" ] || continue
-    # A package with a `bin` is SPAWNED: a stub that ran real work (or hung)
-    # would be worse than one that exits immediately.
-    bytes=$(dir_bytes "$pkg")
-    { [ -n "$bytes" ] && [ "$bytes" -lt 1048576 ]; } \
-      || fail "I2: the spawned package $name is ${bytes:-unmeasurable} bytes (>= 1 MiB) — the real sidecar payload is back"
-    grep -qF 'process.exit(0)' "$pkg/index.js" 2>/dev/null \
-      || fail "I2: $name/index.js does not exit 0 — a forced spawn would actually run"
-  done
+check_i2_copilot_payload_absent() {
+  # Structural, NOT name-based: every discovered payload root must be tiny and
+  # ELF-free, the whole payload has a ceiling of its own (a second root can slip
+  # under the per-root limit), and every discovered package must carry the
+  # writer's 0.0.0 marker — which is what still catches a REAL package that is
+  # small enough to fit. Absence of any payload is a pass: a release that ships
+  # none has nothing to stub and nothing to verify.
+  local roots="$1"
+  if [ -z "$roots" ]; then
+    log "no Copilot payload discovered under $VSCODE_ROOT — nothing to verify"
+    return 0
+  fi
+  local root elf bytes total=0
+  while IFS= read -r root; do
+    [ -n "$root" ] || continue
+    elf=$(find "$root" -type f -exec grep -lFa -- "$ELF_MAGIC" {} + 2>/dev/null | head -3)
+    [ -z "$elf" ] || fail "I2: an ELF executable is present under $root ($elf) — a real Copilot binary payload is back"
+    bytes=$(dir_bytes "$root")
+    [ -n "$bytes" ] || fail "I2: cannot measure $root"
+    [ "$bytes" -lt 2097152 ] || fail "I2: $root is $bytes bytes (>= 2 MiB) — a real Copilot payload survived (a package outside the discovered set?)"
+    total=$((total + bytes))
+  done <<< "$roots"
+  [ "$total" -lt 2097152 ] || fail "I2: the Copilot payload totals $total bytes (>= 2 MiB) — real payload survives across $VSCODE_ROOT"
+  local pkg name version kind pkg_bytes
+  while IFS= read -r pkg; do
+    [ -n "$pkg" ] || continue
+    [ -f "$pkg/package.json" ] || fail "I2: $pkg has no package.json — an import of it would fail"
+    name=$(copilot_pkg_name "$pkg")
+    version=$(jq -r '.version // empty' "$pkg/package.json" 2>/dev/null)
+    [ "$version" = "0.0.0" ] || fail "I2: the real Copilot package $name is back (version '${version:-none}', not a 0.0.0 stub)"
+    kind=$(copilot_stub_kind "$pkg/package.json")
+    if [ "$kind" = "spawned" ]; then
+      # A package with a `bin` is SPAWNED: a stub that ran real work (or hung)
+      # would be worse than one that exits immediately.
+      pkg_bytes=$(dir_bytes "$pkg")
+      { [ -n "$pkg_bytes" ] && [ "$pkg_bytes" -lt 1048576 ]; } \
+        || fail "I2: the spawned package $name is ${pkg_bytes:-unmeasurable} bytes (>= 1 MiB) — the real sidecar payload is back"
+      grep -qF 'process.exit(0)' "$pkg/index.js" 2>/dev/null \
+        || fail "I2: $name/index.js does not exit 0 — a forced spawn would actually run"
+    else
+      [ -f "$pkg/index.js" ] || fail "I2: $name/index.js is missing — an import of it would fail"
+    fi
+  done <<< "$(copilot_packages "$roots")"
   return 0
 }
 
 check_i3_js_stubs() {
-  # Every @github package that is IMPORTED rather than spawned must export the
-  # named bindings the code-server bundle imports statically, or {} when it
-  # imports none; a 753 KB dist bundle surviving here is both dead weight and a
-  # sign the replace-in-place approach came back.
-  local pkg name kind bytes imported=0 named_map required sym
-  [ -d "$GITHUB_DIR" ] || fail "I3: $GITHUB_DIR is missing — agentHost dies with ERR_MODULE_NOT_FOUND"
-  command -v python3 >/dev/null 2>&1 || fail "I3: python3 is required to derive @github named exports from the bundle"
-  named_map=$(github_named_exports)
-  for pkg in "$GITHUB_DIR"/*/; do
-    [ -d "$pkg" ] || continue
-    [ "$(github_stub_kind "$pkg/package.json" 2>/dev/null)" = "imported" ] || continue
-    name=$(jq -r '.name // empty' "$pkg/package.json" 2>/dev/null)
-    [ -n "$name" ] || name="$(basename "$pkg")"
-    imported=$((imported + 1))
+  # Every DISCOVERED package that is IMPORTED rather than spawned must export
+  # the named bindings the bundle imports statically, or {} when it imports
+  # none; a surviving dist bundle here is both dead weight and a sign the
+  # replace-in-place approach came back. No discovered package (or no python3
+  # on a tree with none) means there is nothing this invariant can assert.
+  local roots="$1" packages; packages=$(copilot_packages "$roots")
+  [ -n "$packages" ] || return 0
+  command -v python3 >/dev/null 2>&1 || fail "I3: python3 is required to derive Copilot named exports from the bundle"
+  local named_map; named_map=$(copilot_named_exports "$roots")
+  local pkg name bytes required sym
+  while IFS= read -r pkg; do
+    [ -n "$pkg" ] || continue
+    [ "$(copilot_stub_kind "$pkg/package.json" 2>/dev/null)" = "imported" ] || continue
+    name=$(copilot_pkg_name "$pkg")
     bytes=$(dir_bytes "$pkg")
-    [ -n "$bytes" ] || fail "I3: cannot measure $GITHUB_DIR/$name"
+    [ -n "$bytes" ] || fail "I3: cannot measure $pkg"
     [ "$bytes" -lt 65536 ] || fail "I3: the imported package $name is $bytes bytes (>= 64 KiB) — the real SDK payload is back"
     required=$(printf '%s\n' "$named_map" | awk -F'\t' -v want="$name" '$1 == want { print $2 }' | sort -u | paste -sd, -)
     if [ -n "$required" ]; then
@@ -406,9 +489,7 @@ check_i3_js_stubs() {
       grep -qF 'module.exports={}' "$pkg/index.js" 2>/dev/null \
         || fail "I3: $name/index.js does not export an empty object"
     fi
-  done
-  [ "$imported" -gt 0 ] \
-    || fail "I3: no imported @github package found under $GITHUB_DIR — the tree was emptied instead of stubbed (agentHost would log ERR_MODULE_NOT_FOUND)"
+  done <<< "$packages"
   return 0
 }
 
@@ -459,12 +540,13 @@ check_i5_dir_count() {
 
 cmd_verify() {
   tree_present || { log "extensions tree absent ($EXT_DIR) — nothing to verify (tree-absent contract)"; return 0; }
+  local roots; roots=$(copilot_roots)
   check_i1_copilot_absent
-  check_i2_sidecar_stubbed
-  check_i3_js_stubs
+  check_i2_copilot_payload_absent "$roots"
+  check_i3_js_stubs "$roots"
   check_i4_dependencies_resolve
   check_i5_dir_count
-  log "verify OK — built-in dirs: $(builtin_map | wc -l), closure: $(saved_ids | tr '\n' ' ')"
+  log "verify OK — built-in dirs: $(builtin_map | wc -l), Copilot roots: $(printf '%s\n' "$roots" | grep -c .), closure: $(saved_ids | tr '\n' ' ')"
 }
 
 case "$MODE" in
