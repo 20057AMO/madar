@@ -40,7 +40,7 @@ services:
       # behind TLS terminating in front of BOTH ports). The process inside the
       # container still listens on 0.0.0.0 — Docker port mapping needs that;
       # only the host-side binding changes here.
-      WSD_EMBEDDED_PUBLISH_HOST: ${WSD_EMBEDDED_PUBLISH_HOST:-127.0.0.1}
+      WSD_EMBEDDED_PUBLISH_HOST: ${WSD_EMBEDDED_PUBLISH_HOST:-0.0.0.0}
       WSD_CHAT_MODEL: ${WSD_CHAT_MODEL:-qwen3:30b}
       WSD_DATA_DIR: /app/data
       # JWT signing secret. Set JWT_SECRET in .env (see .env.example) to take
@@ -99,13 +99,13 @@ services:
       # WSD_EMBEDDED_PUBLISH_HOST=0.0.0.0 ONLY on a trusted LAN or behind TLS
       # in front of both ports; the in-container listener stays 0.0.0.0 so
       # Docker's host-side mapping works.
-      - "${WSD_EMBEDDED_PUBLISH_HOST:-127.0.0.1}:${WSD_PORT:-3000}:3000"
+      - "${WSD_EMBEDDED_PUBLISH_HOST:-0.0.0.0}:${WSD_PORT:-3000}:3000"
       # Embedded surfaces: ONLY the authenticated Madar proxy is published. The
       # raw 8100 (code-server) and 4096 (opencode) publishes are REMOVED — they
       # served unauthenticated root code execution to every container on the
       # docker bridge. Those upstreams are now loopback-bound in-container and
       # reachable only through here.
-      - "${WSD_EMBEDDED_PUBLISH_HOST:-127.0.0.1}:${WSD_EMBED_PROXY_PORT:-4097}:${WSD_EMBED_PROXY_PORT:-4097}"
+      - "${WSD_EMBEDDED_PUBLISH_HOST:-0.0.0.0}:${WSD_EMBED_PROXY_PORT:-4097}:${WSD_EMBED_PROXY_PORT:-4097}"
     depends_on:
       - workspace
 
