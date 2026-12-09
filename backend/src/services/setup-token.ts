@@ -64,6 +64,14 @@ function consumeStoredHash(file: string): void {
   }
 }
 
+// A hash that no longer has a purpose must not survive a boot: returns true only
+// when a valid-shaped file really existed and was removed. Never throws.
+function removeLegacyHash(file: string): boolean {
+  if (!readStoredHash(file)) return false;
+  consumeStoredHash(file);
+  return true;
+}
+
 export function initSetupToken(): SetupTokenInitResult {
   if (initialized && lastInit) return lastInit;
   initialized = true;
@@ -71,6 +79,11 @@ export function initSetupToken(): SetupTokenInitResult {
   const file = hashFilePath();
   if (hasUser()) {
     expectedHash = null;
+    // Setup is already complete, so the hash is never consulted — but an install
+    // upgraded from an older version can still carry the file, so drop it here too.
+    if (removeLegacyHash(file)) {
+      console.log('[madar] Setup is already complete: removed the leftover setup token hash.');
+    }
     lastInit = { source: 'existing-user', required: false, path: null };
     return lastInit;
   }
@@ -85,9 +98,7 @@ export function initSetupToken(): SetupTokenInitResult {
   }
 
   expectedHash = null;
-  const legacy = readStoredHash(file);
-  if (legacy) {
-    consumeStoredHash(file);
+  if (removeLegacyHash(file)) {
     console.log('[madar] First-run setup is open: ignored and removed the legacy setup token hash. Set WSD_SETUP_TOKEN to require one.');
   }
   lastInit = { source: 'open', required: false, path: null };

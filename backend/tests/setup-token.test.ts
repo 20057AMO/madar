@@ -221,6 +221,97 @@ describe('setup token (open/opt-in contract)', () => {
     assert.strictEqual(out.warn.some((line) => line.startsWith('Madar setup token:')), false);
     assert.strictEqual(fs.existsSync(hashFile), false);
   });
+
+  test('(j) existing user: a stale legacy hash file is removed at boot and setup stays closed', () => {
+    delete process.env.WSD_SETUP_TOKEN;
+    assert.strictEqual(userStore.hasUser(), true);
+    fs.writeFileSync(hashFile, hashSetupToken('stale-legacy-token') + '\n', 'utf8');
+    assert.strictEqual(fs.existsSync(hashFile), true);
+
+    resetSetupTokenState();
+    const out = captureLogs(() => { initSetupToken(); });
+    const state = initSetupToken(); // memoized
+
+    assert.deepStrictEqual(state, { source: 'existing-user', required: false, path: null });
+    assert.strictEqual(isSetupTokenRequired(), false);
+    assert.strictEqual(fs.existsSync(hashFile), false);
+    // the stale hash is never consulted, and no line claims setup is open
+    assert.strictEqual(verifySetupToken(['stale-legacy-token']), false);
+    assert.strictEqual(out.log.some((line) => line.includes('First-run setup is open')), false);
+    const removedLine = '[madar] Setup is already complete: removed the leftover setup token hash.';
+    assert.strictEqual(out.log.filter((line) => line === removedLine).length, 1);
+    assert.deepStrictEqual(out.warn, []);
+
+    // memoized: no second line, nothing left on disk
+    const out2 = captureLogs(() => { initSetupToken(); });
+    assert.deepStrictEqual(out2.log, []);
+    assert.strictEqual(fs.existsSync(hashFile), false);
+  });
+
+  test('(k) existing user: boot with no hash file is unchanged, silent and never throws', () => {
+    delete process.env.WSD_SETUP_TOKEN;
+    try { fs.unlinkSync(hashFile); } catch { /* noop */ }
+    resetSetupTokenState();
+    const out = captureLogs(() => { initSetupToken(); });
+    const state = initSetupToken();
+
+    assert.deepStrictEqual(state, { source: 'existing-user', required: false, path: null });
+    assert.strictEqual(isSetupTokenRequired(), false);
+    assert.strictEqual(fs.existsSync(hashFile), false);
+    assert.deepStrictEqual(out.log, []);
+    assert.deepStrictEqual(out.warn, []);
+  });
+
+  test('(l) existing user: non-shape and unreadable legacy paths never throw and are left alone', () => {
+    delete process.env.WSD_SETUP_TOKEN;
+
+    // junk content is not a sha256 shape, so it is deliberately not "legacy" and survives
+    fs.writeFileSync(hashFile, 'not-a-hash', 'utf8');
+    resetSetupTokenState();
+    const junk = captureLogs(() => { initSetupToken(); });
+    assert.deepStrictEqual(junk.log, []);
+    assert.deepStrictEqual(junk.warn, []);
+    assert.strictEqual(fs.readFileSync(hashFile, 'utf8'), 'not-a-hash');
+
+    // a directory sitting on the hash path cannot be read as a hash -> skipped, boot survives
+    fs.unlinkSync(hashFile);
+    fs.mkdirSync(hashFile);
+    try {
+      resetSetupTokenState();
+      const dir = captureLogs(() => { initSetupToken(); });
+      const state = initSetupToken();
+      assert.deepStrictEqual(state, { source: 'existing-user', required: false, path: null });
+      assert.strictEqual(isSetupTokenRequired(), false);
+      assert.deepStrictEqual(dir.log, []);
+      assert.deepStrictEqual(dir.warn, []);
+      assert.strictEqual(fs.statSync(hashFile).isDirectory(), true);
+    } finally {
+      fs.rmdirSync(hashFile);
+    }
+  });
+
+  test('(m) existing user: a planted hash does not revive setup (409 setup_complete, file gone)', async () => {
+    delete process.env.WSD_SETUP_TOKEN;
+    fs.writeFileSync(hashFile, hashSetupToken('stale-legacy-token') + '\n', 'utf8');
+    resetSetupTokenState();
+    captureLogs(() => { initSetupToken(); });
+    assert.strictEqual(fs.existsSync(hashFile), false);
+
+    const again = await performSetup({
+      username: 'another',
+      password: 'another-long-password',
+      bodyToken: 'stale-legacy-token',
+      headerToken: 'stale-legacy-token',
+    });
+    assert.deepStrictEqual(again, {
+      ok: false,
+      status: 409,
+      error: 'setup_complete',
+      message: 'Setup is already complete.',
+    });
+    assert.strictEqual(userStore.hasUser(), true);
+    assert.strictEqual(fs.existsSync(hashFile), false);
+  });
 });
 
 describe('setup route wiring', () => {
