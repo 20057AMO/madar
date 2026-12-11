@@ -118,6 +118,8 @@ git clone https://github.com/20057AMO/madar.git
 cd madar
 #(Local)
 docker compose up -d --build
+#Option
+bash scripts/install.sh
 ```
 
 بعد اكتمال التشغيل، افتح **http://localhost:3000** (المنفذ الافتراضي؛ يمكن تغيير منفذ المضيف من دليل الإعدادات) واتبع خطوات إعداد الحساب الأول. أضف مزوّد AI من الإعدادات لتفعيل ميزات المحادثة والوكلاء.
