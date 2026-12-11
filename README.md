@@ -17,11 +17,6 @@
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license" />
 </p>
 
-<p align="center">
-  <a href="#البدء-السريع">البدء السريع</a> ·
-  <a href="#what-you-can-do">Features</a> ·
-  <a href="docs/USER-GUIDE.md">دليل المستخدم</a>
-</p>
 
 ---
 
