@@ -118,7 +118,7 @@ git clone https://github.com/20057AMO/madar.git
 cd madar
 #(Local)
 docker compose up -d --build
-#Option
+# It's not ready ⬇️
 bash scripts/install.sh
 ```
 
