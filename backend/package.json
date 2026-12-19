@@ -34,7 +34,7 @@
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.4.0",
     "node-pty": "^1.1.0",
-    "ws": "^8.23.1"
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
