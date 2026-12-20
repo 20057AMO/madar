@@ -4375,6 +4375,15 @@ iframe[data-kbd-focus] {
 }
 .cn-node.cn-connect-src { outline: 2px dashed #7dd3fc; outline-offset: 2px; }
 .cn-node.cn-connectable { outline: 2px dashed #fbbf24; outline-offset: 2px; }
+.canvas-root:focus-visible,
+.cn-node:focus-visible,
+.cn-add-item:focus-visible,
+.cn-ctx-item:focus-visible,
+.cn-port:focus-visible,
+.cn-resize-handle:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
 
 .cn-resize-handle {
   position: absolute;

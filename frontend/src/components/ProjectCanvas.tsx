@@ -383,6 +383,8 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const fullscreenSavedViewRef = useRef<ViewState | null>(null);
   const fullscreenFitViewRef = useRef<ViewState | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId?: string; edgeId?: string } | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
+  const ctxReturnFocusRef = useRef<HTMLElement | null>(null);
   const [remoteUpdated, setRemoteUpdated] = useState(false);
   const [pushingNotes, setPushingNotes] = useState(false);
 
@@ -395,6 +397,8 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const [connectFrom, setConnectFrom] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const addMenuRef = useRef<HTMLDivElement>(null);
+  const addFabRef = useRef<HTMLButtonElement>(null);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
   const [addSectionOpen, setAddSectionOpen] = useState(false);
@@ -1031,9 +1035,16 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       setSelNodes((prev) => (prev.includes(id) ? prev : [id]));
       setSelEdge(null);
     }
+    ctxReturnFocusRef.current = (nodeEl ?? containerRef.current) as HTMLElement | null;
     setCtxMenu({ x: e.clientX, y: e.clientY, nodeId: nodeEl?.dataset.id ?? undefined, edgeId: edgeEl?.dataset.id ?? undefined });
   };
-  const closeCtxMenu = () => setCtxMenu(null);
+  const closeCtxMenu = (restoreFocus = false) => {
+    setCtxMenu(null);
+    if (restoreFocus) requestAnimationFrame(() => {
+      const target = ctxReturnFocusRef.current;
+      (target?.isConnected ? target : containerRef.current)?.focus();
+    });
+  };
 
   useEffect(() => {
     const onFs = () => {
@@ -1063,12 +1074,33 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
 
   useEffect(() => {
     if (!ctxMenu) return;
+    const menuEl = ctxMenuRef.current;
+    const menuItems = () => Array.from(menuEl?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    (menuItems()[0] ?? menuEl?.querySelector<HTMLElement>('button, select'))?.focus();
     const onDown = (e: any) => {
       if ((e.target as Element).closest?.('.cn-ctx')) return;
       closeCtxMenu();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeCtxMenu();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCtxMenu(true);
+        return;
+      }
+      if (!menuEl?.contains(e.target as Node) || (e.target as HTMLElement).getAttribute('role') !== 'menuitem') return;
+      const items = menuItems();
+      if (!items.length) return;
+      const idx = items.indexOf(e.target as HTMLElement);
+      let next = idx;
+      if (e.key === 'ArrowDown') next = idx < 0 ? 0 : (idx + 1) % items.length;
+      else if (e.key === 'ArrowUp') next = idx <= 0 ? items.length - 1 : idx - 1;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = items.length - 1;
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      items[next]?.focus();
     };
     const onScroll = () => closeCtxMenu();
     document.addEventListener('pointerdown', onDown);
@@ -1082,6 +1114,35 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       window.removeEventListener('resize', onScroll);
     };
   }, [ctxMenu]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    addMenuRef.current?.querySelector<HTMLElement>('.cn-add-item')?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuOpen(false);
+        addFabRef.current?.focus();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const items = Array.from(addMenuRef.current?.querySelectorAll<HTMLElement>('.cn-add-item') ?? []);
+      if (!target || !items.includes(target)) return;
+      const idx = items.indexOf(target);
+      let next = idx;
+      if (e.key === 'ArrowDown') next = (idx + 1) % items.length;
+      else if (e.key === 'ArrowUp') next = idx <= 0 ? items.length - 1 : idx - 1;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = items.length - 1;
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      items[next]?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
 
   // A window blur can swallow the Space keyup — never leave pan mode stuck on.
   useEffect(() => {
@@ -1409,10 +1470,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   // ── global keyboard (undo/redo/delete/shortcuts) ────────────
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      const tag = target?.tagName;
-      if (document.querySelector('.modal-overlay')) return;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = e.target as HTMLElement | null;
       const meta = e.ctrlKey || e.metaKey;
       if (meta && (e.key === 'f' || e.key === 'F')) {
         e.preventDefault();
@@ -1420,6 +1478,12 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
         searchInputRef.current?.select();
         return;
       }
+      if (!target) return;
+      const tag = target.tagName;
+      if (target.closest?.('.modal-overlay')) return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (target.isContentEditable) return;
+      if ((tag === 'BUTTON' || tag === 'A' || target.closest?.('[role="button"]')) && e.key !== ' ') return;
       if (meta && (e.key === 'z' || e.key === 'Z' || e.key === 'y' || e.key === 'Y')) {
         e.preventDefault();
         if ((e.key === 'y' || e.key === 'Y') || e.shiftKey) redo();
@@ -1903,6 +1967,15 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       e.stopPropagation();
       cancelEdit();
     }
+  };
+  const onNodeKeyDown = (e: any, node: CanvasNode) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    setSelNodes([node.id]);
+    setSelEdge(null);
+    startEdit(node.id);
   };
 
   // ── push selected cards → project notes ─────────────────
@@ -2684,21 +2757,31 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       {/* Add menu */}
       {!readOnly && (
         <div class="cn-add-wrap">
-          <div class={`cn-add-menu ${menuOpen ? 'open' : ''}`}>
-            <button class="cn-add-item" aria-label={t('canvas.addNote')} onClick={() => addNode('note')}>
+          <div ref={addMenuRef} id="cn-add-menu" role="menu" class={`cn-add-menu ${menuOpen ? 'open' : ''}`}>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addNote')} onClick={() => addNode('note')}>
               <StickyNote width={15} height={15} /> {t('canvas.addNote')} <span class="dim">N</span>
             </button>
-            <button class="cn-add-item" aria-label={t('canvas.addCard')} onClick={() => addNode('card')}>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addCard')} onClick={() => addNode('card')}>
               <CheckSquare width={15} height={15} /> {t('canvas.addCard')} <span class="dim">C</span>
             </button>
-            <button class="cn-add-item" aria-label={t('canvas.addArrow')} onClick={() => { if (selNode) { beginConnect(selNode); setMenuOpen(false); } else setMenuOpen(false); }}>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addArrow')} onClick={() => { if (selNode) beginConnect(selNode); setMenuOpen(false); requestAnimationFrame(() => addFabRef.current?.focus()); }}>
               <Link2 width={15} height={15} /> {t('canvas.addArrow')} <span class="dim">L</span>
             </button>
-            <button class="cn-add-item" aria-label={t('canvas.seedFromNotes')} onClick={() => { seedFromNotes(); setMenuOpen(false); }}>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.seedFromNotes')} onClick={() => { seedFromNotes(); setMenuOpen(false); requestAnimationFrame(() => addFabRef.current?.focus()); }}>
               <Sparkles width={15} height={15} /> {t('canvas.seedFromNotes')}
             </button>
           </div>
-          <button class="cn-add-fab" title={t('canvas.addAria')} aria-label={t('canvas.addAria')} aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+          <button
+            ref={addFabRef}
+            id="cn-add-fab"
+            class="cn-add-fab"
+            title={t('canvas.addAria')}
+            aria-label={t('canvas.addAria')}
+            aria-expanded={menuOpen}
+            aria-controls="cn-add-menu"
+            aria-haspopup="menu"
+            onClick={() => setMenuOpen((o) => !o)}
+          >
             <Plus width={18} height={18} />
           </button>
         </div>
@@ -2707,6 +2790,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       {/* Right-click context menu */}
       {ctxMenu && (
         <div
+          ref={ctxMenuRef}
           class="cn-ctx"
           role="menu"
           aria-label={t('canvas.ctxMenuAria')}
@@ -2725,33 +2809,33 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                 </button>
               )}
               {!readOnly && (
-                <button class="cn-ctx-item" role="menuitem" onClick={() => { setSelNodes([ctxMenu.nodeId!]); duplicateSelected(); closeCtxMenu(); }}>
+                <button class="cn-ctx-item" role="menuitem" onClick={() => { setSelNodes([ctxMenu.nodeId!]); duplicateSelected(); closeCtxMenu(true); }}>
                   <CopyPlus width={14} height={14} /> {t('canvas.duplicate')} <span class="dim">Ctrl+D</span>
                 </button>
               )}
               {!readOnly && (
                 <>
-                  <button class="cn-ctx-item" role="menuitem" onClick={() => { setSelNodes([ctxMenu.nodeId!]); copySelected(); closeCtxMenu(); }}>
+                  <button class="cn-ctx-item" role="menuitem" onClick={() => { setSelNodes([ctxMenu.nodeId!]); copySelected(); closeCtxMenu(true); }}>
                     <Copy width={14} height={14} /> {t('canvas.copy')} <span class="dim">Ctrl+C</span>
                   </button>
                   <span class="cn-ctx-sep" />
-                  <button class="cn-ctx-item" role="menuitem" onClick={() => { setSelNodes([ctxMenu.nodeId!]); bringToFront(); closeCtxMenu(); }}>
+                  <button class="cn-ctx-item" role="menuitem" onClick={() => { setSelNodes([ctxMenu.nodeId!]); bringToFront(); closeCtxMenu(true); }}>
                     <BringToFront width={14} height={14} /> {t('canvas.bringToFront')}
                   </button>
-                  <button class="cn-ctx-item" role="menuitem" onClick={() => { setSelNodes([ctxMenu.nodeId!]); sendToBack(); closeCtxMenu(); }}>
+                  <button class="cn-ctx-item" role="menuitem" onClick={() => { setSelNodes([ctxMenu.nodeId!]); sendToBack(); closeCtxMenu(true); }}>
                     <SendToBack width={14} height={14} /> {t('canvas.sendToBack')}
                   </button>
                   <span class="cn-ctx-sep" />
                   <span class="cn-ctx-label">{t('canvas.ctxColor')}</span>
                   <span class="cn-ctx-colors">
                     {COLORS.map((c) => (
-                      <button key={c} type="button" class={`cn-dot c-${c} ${doc?.nodes.find((n) => n.id === ctxMenu.nodeId)?.color === c ? 'cn-dot-active' : ''}`} aria-label={t('canvas.colorAria', { color: c })} onClick={() => { setColor(ctxMenu.nodeId!, c); closeCtxMenu(); }} />
+                      <button key={c} type="button" class={`cn-dot c-${c} ${doc?.nodes.find((n) => n.id === ctxMenu.nodeId)?.color === c ? 'cn-dot-active' : ''}`} aria-label={t('canvas.colorAria', { color: c })} onClick={() => { setColor(ctxMenu.nodeId!, c); closeCtxMenu(true); }} />
                     ))}
                   </span>
                   {doc?.sections?.length ? (
                     <>
                       <span class="cn-ctx-label">{t('canvas.ctxSection')}</span>
-                      <select aria-label={t('canvas.ctxSection')} class="cn-section-select cn-ctx-select" value={doc.nodes.find((n) => n.id === ctxMenu.nodeId)?.section ?? ''} onClick={(e: any) => e.stopPropagation()} onChange={(e: any) => { setNodeSection(ctxMenu.nodeId!, e.currentTarget.value || undefined); closeCtxMenu(); }}>
+                      <select aria-label={t('canvas.ctxSection')} class="cn-section-select cn-ctx-select" value={doc.nodes.find((n) => n.id === ctxMenu.nodeId)?.section ?? ''} onClick={(e: any) => e.stopPropagation()} onChange={(e: any) => { setNodeSection(ctxMenu.nodeId!, e.currentTarget.value || undefined); closeCtxMenu(true); }}>
                         <option value="">{t('canvas.noSection')}</option>
                         {doc.sections.map((s) => (
                           <option key={s.id} value={s.id}>{s.name}</option>
@@ -2760,7 +2844,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                     </>
                   ) : null}
                   <span class="cn-ctx-sep" />
-                  <button class="cn-ctx-item cn-ctx-danger" role="menuitem" onClick={() => { removeNode(ctxMenu.nodeId!); closeCtxMenu(); }}>
+                  <button class="cn-ctx-item cn-ctx-danger" role="menuitem" onClick={() => { removeNode(ctxMenu.nodeId!); closeCtxMenu(true); }}>
                     <Trash2 width={14} height={14} /> {t('canvas.ctxDeleteNode')}
                   </button>
                 </>
@@ -2769,7 +2853,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
           ) : ctxMenu.edgeId ? (
             <>
               {!readOnly && (
-                <button class="cn-ctx-item cn-ctx-danger" role="menuitem" onClick={() => { removeEdge(ctxMenu.edgeId!); closeCtxMenu(); }}>
+                <button class="cn-ctx-item cn-ctx-danger" role="menuitem" onClick={() => { removeEdge(ctxMenu.edgeId!); closeCtxMenu(true); }}>
                   <Trash2 width={14} height={14} /> {t('canvas.ctxDeleteArrow')}
                 </button>
               )}
@@ -2787,11 +2871,11 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                 </button>
               )}
               {!readOnly && copyRef.current?.nodes.length ? (
-                <button class="cn-ctx-item" role="menuitem" onClick={() => { pasteFromClipboard(); closeCtxMenu(); }}>
+                <button class="cn-ctx-item" role="menuitem" onClick={() => { pasteFromClipboard(); closeCtxMenu(true); }}>
                   <ClipboardPaste width={14} height={14} /> {t('canvas.paste')} <span class="dim">Ctrl+V</span>
                 </button>
               ) : null}
-              <button class="cn-ctx-item" role="menuitem" onClick={() => { fitView(); closeCtxMenu(); }}>
+              <button class="cn-ctx-item" role="menuitem" onClick={() => { fitView(); closeCtxMenu(true); }}>
                 <Maximize width={14} height={14} /> {t('canvas.fitAll')}
               </button>
             </>
@@ -2800,11 +2884,12 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       )}
 
       {/* Notice toast */}
-      {notice && <div class="cn-notice" role="status">{notice}</div>}
+      {notice && <div class="cn-notice" role="status" aria-live="polite" aria-atomic="true">{notice}</div>}
 
       {/* The canvas */}
       <div
         ref={containerRef}
+        tabIndex={0}
         class={`canvas-root ${spaceHeld ? 'cn-panning' : ''}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -2829,9 +2914,17 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
             return (
               <div
                 key={n.id}
+                tabIndex={0}
+                role="group"
+                aria-label={t('canvas.nodeAria', {
+                  type: n.type === 'card' ? t('canvas.nodeTypeCard') : t('canvas.nodeTypeNote'),
+                  text: n.text || t('canvas.nodeActivateAria'),
+                  done: n.type === 'card' && n.done ? t('canvas.nodeDone') : '',
+                })}
                 class={`cn-node ${n.type} c-${n.color} ${isSel ? 'cn-selected' : ''} ${searchMatchIds.has(n.id) ? 'cn-search-match' : ''} ${activeSearchId === n.id ? 'cn-search-current' : ''} ${connectFrom === n.id ? 'cn-connect-src' : ''} ${connectFrom && connectFrom !== n.id ? 'cn-connectable' : ''}`}
                 data-id={n.id}
                 style={`left: ${n.x}px; top: ${n.y}px; width: ${n.w}px; height: ${n.h}px; font-size: ${n.fontSize ?? 13}px; text-align: ${n.textAlign ?? 'start'};`}
+                onKeyDown={(e) => onNodeKeyDown(e, n)}
               >
                 {n.type === 'card' && !isEditing && (
                   <button
@@ -2841,6 +2934,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                     aria-label={n.done ? t('canvas.nodeCheckDone') : t('canvas.nodeCheckTodo')}
                     aria-pressed={n.done}
                     onPointerDown={(e: any) => e.stopPropagation()}
+                    onKeyDown={(e: any) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       if (!readOnly) toggleDone(n.id, !n.done);
@@ -2875,6 +2969,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                         aria-label={t('canvas.colorAria', { color: c })}
                         aria-pressed={n.color === c}
                         onPointerDown={(e: any) => e.stopPropagation()}
+                        onKeyDown={(e: any) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
                           setColor(n.id, c);
