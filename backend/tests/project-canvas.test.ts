@@ -1,5 +1,8 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { register } from 'node:module';
 import jwt from 'jsonwebtoken';
 import WebSocket from 'ws';
@@ -11,9 +14,14 @@ register(new URL('./ts-ext-resolve.mjs', import.meta.url).href);
 const {
   applyCanvasOps,
   formatCanvasForContext,
+  loadCanvas,
+  saveCanvas,
   EDGE_LABEL_MAX,
   MAX_EDGES,
   MAX_FRAMES,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_DATA_URL,
+  MAX_IMAGES,
   MAX_NODES,
   MAX_SECTIONS,
   MAX_TEXT,
@@ -74,6 +82,33 @@ const frameNode = (id: string, text: string, over: Record<string, unknown> = {})
   y: 0,
   w: 600,
   h: 400,
+  color: 'blue',
+  ...over,
+});
+
+const pngSrc = (bytes = 'canvas-fixture-png'): string =>
+  `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;
+
+const imageNode = (id: string, src: string = pngSrc(), over: Record<string, unknown> = {}): any => ({
+  id,
+  type: 'image',
+  src,
+  alt: 'Fixture image',
+  x: 40,
+  y: 80,
+  w: 240,
+  h: 160,
+  ...over,
+});
+
+const textNode = (id: string, text: string, over: Record<string, unknown> = {}): any => ({
+  id,
+  type: 'text',
+  text,
+  x: 40,
+  y: 80,
+  w: 260,
+  h: 64,
   color: 'blue',
   ...over,
 });
@@ -854,8 +889,11 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
   test('shape/frame writes reject invalid shape, parent, cycle, depth, containment and frame cap', async () => {
     const slug = await createTestProject('cv-shape-bad');
 
+    // 'triangle' became a valid kind with the Miro-like extension; a bogus
+    // kind is still rejected in a strict save (deliberate replacement of the
+    // old triangle-as-bogus case — see the triangle-accepted test below).
     const badShape = await api('PUT', `/projects/${slug}/canvas`, {
-      nodes: [shapeNode('s1', 'x', 'triangle' as unknown as CanvasShapeKind, { x: 0, y: 0, w: 60, h: 60 })],
+      nodes: [shapeNode('s1', 'x', 'hexagon' as unknown as CanvasShapeKind, { x: 0, y: 0, w: 60, h: 60 })],
       edges: [],
     });
     assert.strictEqual(badShape.status, 400);
@@ -1062,6 +1100,184 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
     assert.ok(formatted.length <= 1501, `context cap: ${formatted.length}`);
   });
 
+  test('Miro extension round-trip: text/image/triangle/frame nodes preserve their fields', async () => {
+    const slug = await createTestProject('cv-miro-roundtrip');
+    const imgSrc = pngSrc('roundtrip-image-bytes');
+    const doc = {
+      version: 1,
+      nodes: [
+        textNode('mx-text', 'Standalone heading', { x: 40, y: 40, fontSize: 20, textAlign: 'center', section: 'sec-mx' }),
+        shapeNode('mx-tri', 'Careful', 'triangle', { x: 340, y: 40, w: 160, h: 120, color: 'red' }),
+        frameNode('mx-frame', 'Sprint Frame', { x: 0, y: 200, w: 800, h: 400, color: 'green' }),
+        imageNode('mx-img', imgSrc, { alt: 'Launch chart', x: 100, y: 260, parent: 'mx-frame' }),
+        textNode('mx-text-in', 'Inside the frame', { x: 400, y: 280, parent: 'mx-frame' }),
+      ],
+      edges: [edge('mx-e1', 'mx-text', 'mx-tri'), edge('mx-e2', 'mx-img', 'mx-text-in')],
+      sections: [{ id: 'sec-mx', name: 'Miro', color: 'blue' }],
+      updatedAt: null,
+    };
+    const saved = await api('PUT', `/projects/${slug}/canvas`, doc);
+    assert.strictEqual(saved.status, 200, `put: ${JSON.stringify(saved.json)}`);
+
+    // Reload persistence: a GET returns the same normalized board.
+    const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+    const byId = (id: string) => got.nodes.find((n: any) => n.id === id);
+    assert.deepStrictEqual(byId('mx-text'), {
+      id: 'mx-text', type: 'text', text: 'Standalone heading', x: 40, y: 40, w: 260, h: 64,
+      color: 'blue', section: 'sec-mx', fontSize: 20, textAlign: 'center',
+    });
+    assert.strictEqual(byId('mx-tri').type, 'shape');
+    assert.strictEqual(byId('mx-tri').shape, 'triangle');
+    assert.strictEqual(byId('mx-tri').color, 'red');
+    assert.strictEqual(byId('mx-frame').type, 'frame');
+    assert.strictEqual(byId('mx-frame').text, 'Sprint Frame');
+    assert.deepStrictEqual(byId('mx-img'), {
+      id: 'mx-img', type: 'image', src: imgSrc, alt: 'Launch chart', x: 100, y: 260, w: 240, h: 160, parent: 'mx-frame',
+    });
+    assert.strictEqual(byId('mx-text-in').parent, 'mx-frame');
+    assert.strictEqual(got.edges.length, 2, 'edges touching text/image nodes survive');
+    assert.strictEqual(got.sections[0].name, 'Miro');
+    assert.strictEqual(got.updatedAt, saved.json.updatedAt, 'GET returns the saved stamp');
+  });
+
+  test('triangle shape kind is accepted while a bogus shape kind is rejected in strict save', async () => {
+    const slug = await createTestProject('cv-triangle');
+    const tri = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [shapeNode('tri-1', 'Pointy', 'triangle', { x: 0, y: 0, w: 160, h: 120 })],
+      edges: [],
+    });
+    assert.strictEqual(tri.status, 200, `triangle save: ${JSON.stringify(tri.json)}`);
+    assert.strictEqual(tri.json.nodes[0].shape, 'triangle');
+
+    const bogus = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [shapeNode('hex-1', 'Nope', 'hexagon' as unknown as CanvasShapeKind, { x: 0, y: 0, w: 160, h: 120 })],
+      edges: [],
+    });
+    assert.strictEqual(bogus.status, 400, 'bogus shape kind rejected');
+    assert.match(String(bogus.json.error), /shape nodes require shape/);
+    const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(got.nodes[0].id, 'tri-1', 'rejected save never clobbers the stored board');
+  });
+
+  test('image src matrix: png/jpeg/webp/gif data URLs accepted, svg/https/malformed/oversized rejected without clobbering', async () => {
+    const slug = await createTestProject('cv-img-src');
+    const payload = Buffer.from('matrix-image-bytes').toString('base64');
+    let lastValidSrc = '';
+    for (const mime of ['png', 'jpeg', 'webp', 'gif']) {
+      const src = `data:image/${mime};base64,${payload}`;
+      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-1', src)], edges: [] });
+      assert.strictEqual(put.status, 200, `${mime} data URL accepted: ${JSON.stringify(put.json)}`);
+      assert.strictEqual(put.json.nodes[0].src, src);
+      lastValidSrc = src;
+    }
+
+    // Canonical short payloads (zero unused trailing bits) pass; the same
+    // bytes with non-zero trailing bits (AB==, AAB=) are a different,
+    // non-canonical encoding of them and must be refused exactly like any
+    // other invalid src — the backend re-encodes and compares.
+    for (const short of ['AA==', 'AAA=', 'AAAA']) {
+      const src = `data:image/png;base64,${short}`;
+      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-1', src)], edges: [] });
+      assert.strictEqual(put.status, 200, `canonical short payload ${short} accepted: ${JSON.stringify(put.json)}`);
+      lastValidSrc = src;
+    }
+
+    const invalid: Array<[string, string]> = [
+      ['svg data URL', `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')}`],
+      ['remote https URL', 'https://example.com/diagram.png'],
+      ['malformed base64', 'data:image/png;base64,!!!not-base64!!!'],
+      ['empty payload', 'data:image/png;base64,'],
+      ['non-canonical trailing bits AB==', 'data:image/png;base64,AB=='],
+      ['non-canonical trailing bits AAB=', 'data:image/png;base64,AAB='],
+      ['decoded over 1 MiB', `data:image/png;base64,${Buffer.alloc(MAX_IMAGE_BYTES + 1, 0x61).toString('base64')}`],
+      ['data URL over char cap', `data:image/png;base64,${'A'.repeat(MAX_IMAGE_DATA_URL)}`],
+    ];
+    for (const [label, src] of invalid) {
+      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-bad', src)], edges: [] });
+      assert.strictEqual(put.status, 400, `${label} rejected`);
+      assert.match(String(put.json.error), /image nodes require a valid image data URL/, `${label} error`);
+      const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+      assert.strictEqual(got.nodes.length, 1, `${label}: stored board untouched`);
+      assert.strictEqual(got.nodes[0].src, lastValidSrc, `${label}: previous image preserved`);
+    }
+  });
+
+  test('image cap: seventh image rejected in strict save and via node-add op, board unchanged', async () => {
+    const slug = await createTestProject('cv-img-cap');
+    const six = Array.from({ length: MAX_IMAGES }, (_, i) => imageNode(`cap-img-${i}`, pngSrc(`cap-${i}`)));
+    const atCap = await api('PUT', `/projects/${slug}/canvas`, { nodes: six, edges: [] });
+    assert.strictEqual(atCap.status, 200, `at cap: ${JSON.stringify(atCap.json)}`);
+    assert.strictEqual(atCap.json.nodes.filter((n: any) => n.type === 'image').length, MAX_IMAGES);
+
+    const seventh = imageNode('cap-img-extra', pngSrc('cap-extra'));
+    const overCap = await api('PUT', `/projects/${slug}/canvas`, { nodes: [...six, seventh], edges: [] });
+    assert.strictEqual(overCap.status, 400, 'strict save over the image cap rejected');
+    assert.strictEqual(overCap.json.error, `Too many canvas images (max ${MAX_IMAGES})`);
+
+    const viaOp = await api('POST', `/projects/${slug}/canvas/ops`, { ops: [{ op: 'node-add', node: seventh }] });
+    assert.strictEqual(viaOp.status, 400, 'node-add over the image cap rejected');
+    assert.strictEqual(viaOp.json.error, `Too many canvas images (max ${MAX_IMAGES})`);
+
+    const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(got.nodes.length, MAX_IMAGES, 'neither refusal persisted a seventh image');
+    assert.ok(!got.nodes.some((n: any) => n.id === 'cap-img-extra'));
+  });
+
+  test('foreign fields on an image node are stripped on round-trip (no text/color/done/shape/align leaking through)', async () => {
+    const slug = await createTestProject('cv-img-foreign');
+    const dirty = imageNode('foreign-1', pngSrc('foreign-bytes'), {
+      text: 'should be stripped', color: 'red', done: true, shape: 'triangle',
+      align: 'center', fontSize: 32, textAlign: 'right',
+    });
+    const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [dirty], edges: [] });
+    assert.strictEqual(put.status, 200, `put: ${JSON.stringify(put.json)}`);
+    const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+    const img = got.nodes[0];
+    assert.deepStrictEqual(
+      Object.keys(img).sort(),
+      ['alt', 'h', 'id', 'src', 'type', 'w', 'x', 'y'],
+      'image node carries only its own fields after normalization'
+    );
+    for (const field of ['text', 'color', 'done', 'shape', 'align', 'fontSize', 'textAlign']) {
+      assert.strictEqual(field in img, false, `${field} absent on the stored image`);
+    }
+  });
+
+  test('mirror and AI context render [text]/[image] markers and never leak the data URL or base64 payload', async () => {
+    const slug = await createTestProject('cv-miro-mirror');
+    const payload = Buffer.from(`mirror-payload-${slug}`).toString('base64');
+    const src = `data:image/png;base64,${payload}`;
+    const put = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [
+        textNode('mir-text', 'Mirror heading'),
+        imageNode('mir-img', src, { alt: 'Release diagram' }),
+        imageNode('mir-img-bare', pngSrc('bare-image'), { alt: '' }),
+        shapeNode('mir-tri', 'Watch out', 'triangle', { x: 400, y: 80, w: 160, h: 120 }),
+      ],
+      edges: [],
+    });
+    assert.strictEqual(put.status, 200, `put: ${JSON.stringify(put.json)}`);
+
+    const mirror = await api('GET', `/projects/${slug}/file?path=WSD_CANVAS.md`);
+    assert.strictEqual(mirror.status, 200, 'mirror written');
+    assert.match(mirror.json.content, /- \[text\] Mirror heading/);
+    assert.match(mirror.json.content, /- \[image\] Release diagram/);
+    assert.match(mirror.json.content, /- \[image\] \(image\)/, 'alt-less image renders the placeholder');
+    assert.match(mirror.json.content, /- \[shape:triangle\] Watch out/);
+    assert.ok(!mirror.json.content.includes('data:'), 'mirror contains no data: URL');
+    assert.ok(!mirror.json.content.includes(payload), 'mirror contains no base64 payload');
+    assert.ok(!mirror.json.content.includes(src), 'mirror contains no image src');
+
+    const ctx = await api('GET', `/chat/context?project=${slug}`);
+    assert.strictEqual(ctx.status, 200, `context: ${JSON.stringify(ctx.json)}`);
+    assert.match(ctx.json.text, /- \[text\] Mirror heading/);
+    assert.match(ctx.json.text, /- \[image\] Release diagram/);
+    assert.match(ctx.json.text, /- \[image\] \(image\)/);
+    assert.ok(!ctx.json.text.includes('data:'), 'AI context contains no data: URL');
+    assert.ok(!ctx.json.text.includes(payload), 'AI context contains no base64 payload');
+    assert.ok(!ctx.json.text.includes(src), 'AI context contains no image src');
+  });
+
   test('duplicate adds at collection caps stay idempotent for nodes, edges and sections', async () => {
     const slug = await createTestProject('cv-cap-dupes');
     const nodes = Array.from({ length: MAX_NODES }, (_, i) => node(`cap-n-${i}`, `n${i}`, { x: i, y: i }));
@@ -1091,5 +1307,76 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
     assert.strictEqual(after.nodes.length, MAX_NODES);
     assert.strictEqual(after.edges.length, MAX_EDGES);
     assert.strictEqual(after.sections.length, MAX_SECTIONS);
+  });
+});
+
+// Offline (no Docker project needed): the lenient loader is the path a
+// hand-edited or legacy canvas.json takes, and it cannot be reached through
+// the strict PUT route. It runs under the isolated harness, whose
+// WSD_DATA_DIR is shared with the server child.
+describe('Project canvas Miro extension (offline lenient load)', () => {
+  const DATA_DIR = process.env.WSD_DATA_DIR
+    || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
+  const plantCanvas = (slug: string, nodes: unknown[]): string => {
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'canvas.json'), JSON.stringify({ version: 1, nodes, edges: [], updatedAt: null }), 'utf8');
+    return dir;
+  };
+
+  test('image caps are pinned at the backend contract values', () => {
+    assert.strictEqual(MAX_IMAGES, 6);
+    assert.strictEqual(MAX_IMAGE_BYTES, 1_048_576);
+    assert.strictEqual(MAX_IMAGE_DATA_URL, 1_400_000);
+  });
+
+  test('lenient load drops invalid and over-cap images, strips foreign fields, and normalizes a bogus shape to rect', () => {
+    const slug = uniqueId('canvas-lenient');
+    const dir = plantCanvas(slug, [
+      imageNode('ok-1', pngSrc('lenient-1'), { text: 'strip me', color: 'red', done: true, shape: 'triangle' }),
+      imageNode('bad-svg', `data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}`),
+      imageNode('bad-https', 'https://example.com/x.png'),
+      imageNode('bad-b64', 'data:image/png;base64,%%%'),
+      imageNode('bad-big', `data:image/png;base64,${Buffer.alloc(MAX_IMAGE_BYTES + 1, 0x62).toString('base64')}`),
+      imageNode('bad-long', `data:image/png;base64,${'A'.repeat(MAX_IMAGE_DATA_URL)}`),
+      ...Array.from({ length: 6 }, (_, i) => imageNode(`ok-${i + 2}`, pngSrc(`lenient-${i + 2}`))),
+      { id: 'shape-bogus', type: 'shape', shape: 'hexagon', text: 'legacy', x: 0, y: 0, w: 160, h: 120, color: 'blue' },
+    ]);
+    try {
+      const doc = loadCanvas(slug);
+      const images = doc.nodes.filter((n) => n.type === 'image');
+      assert.deepStrictEqual(
+        images.map((n) => n.id),
+        ['ok-1', 'ok-2', 'ok-3', 'ok-4', 'ok-5', 'ok-6'],
+        'only the first six valid images survive a lenient load'
+      );
+      const first = images[0] as any;
+      for (const field of ['text', 'color', 'done', 'shape']) {
+        assert.strictEqual(field in first, false, `${field} stripped on lenient load`);
+      }
+      const shape = doc.nodes.find((n) => n.id === 'shape-bogus') as any;
+      assert.strictEqual(shape.shape, 'rect', 'bogus shape kind normalizes to rect on lenient load');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('strict saveCanvas refuses an invalid image src and a seventh image', () => {
+    const slug = uniqueId('canvas-strict-img');
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    try {
+      assert.throws(
+        () => saveCanvas(slug, { nodes: [imageNode('x', 'https://example.com/x.png')], edges: [] }),
+        /image nodes require a valid image data URL/
+      );
+      const seven = Array.from({ length: MAX_IMAGES + 1 }, (_, i) => imageNode(`s-${i}`, pngSrc(`strict-${i}`)));
+      assert.throws(
+        () => saveCanvas(slug, { nodes: seven, edges: [] }),
+        new RegExp(`Too many canvas images \\(max ${MAX_IMAGES}\\)`)
+      );
+      assert.strictEqual(fs.existsSync(path.join(dir, 'canvas.json')), false, 'refused saves persist nothing');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

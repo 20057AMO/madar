@@ -26,8 +26,8 @@ const WORKSPACES_ROOT = process.env.WSD_PROJECTS_DIR || '/workspaces';
  *  no client-supplied name reaches the filesystem through it. */
 const CANVAS_MIRROR_FILE = 'WSD_CANVAS.md';
 
-export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame';
-export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond';
+export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame' | 'text' | 'image';
+export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond' | 'triangle';
 export type CanvasColor = 'yellow' | 'blue' | 'red' | 'green';
 export type CanvasTextAlign = 'left' | 'center' | 'right';
 
@@ -62,7 +62,26 @@ export interface CanvasFrameNode extends CanvasNodeBase {
   type: 'frame';
 }
 
-export type CanvasNode = CanvasStandardNode | CanvasShapeNode | CanvasFrameNode;
+export interface CanvasTextNode extends CanvasNodeBase {
+  type: 'text';
+  fontSize?: number;
+  textAlign?: CanvasTextAlign;
+}
+
+export interface CanvasImageNode {
+  id: string;
+  type: 'image';
+  src: string;
+  alt?: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  section?: string;
+  parent?: string;
+}
+
+export type CanvasNode = CanvasStandardNode | CanvasShapeNode | CanvasFrameNode | CanvasTextNode | CanvasImageNode;
 
 export interface CanvasEdge {
   id: string;
@@ -96,6 +115,10 @@ export const MAX_OPS = 40;
 export const MAX_FRAMES = 24;
 export const EDGE_LABEL_MAX = 80;
 export const FRAME_DEPTH_MAX = 4;
+export const MAX_IMAGE_BYTES = 1_048_576;
+export const MAX_IMAGE_DATA_URL = 1_400_000;
+export const MAX_IMAGES = 6;
+export const MAX_IMAGE_ALT = 120;
 
 // ── Live-sync differential ops ─────────────────────────────────
 // Small per-action operations applied atomically to the stored document and
@@ -113,6 +136,7 @@ export interface CanvasNodePatch {
   fontSize?: number;
   textAlign?: CanvasTextAlign;
   align?: CanvasTextAlign;
+  alt?: string | null;
   /** null clears the parent; a string reparents to that frame id. */
   parent?: string | null;
 }
@@ -134,7 +158,7 @@ export interface ApplyCanvasOpsResult {
 }
 
 const COLORS: CanvasColor[] = ['yellow', 'blue', 'red', 'green'];
-const SHAPES: CanvasShapeKind[] = ['rect', 'ellipse', 'diamond'];
+const SHAPES: CanvasShapeKind[] = ['rect', 'ellipse', 'diamond', 'triangle'];
 const ALIGNS: CanvasTextAlign[] = ['left', 'center', 'right'];
 
 function canvasFile(slug: unknown): string {
@@ -165,6 +189,34 @@ function clampNum(v: unknown, floor: number, ceil: number, dflt: number): number
 function normalizeFontSize(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   return Math.round(Math.max(10, Math.min(36, value)));
+}
+
+function isImageSrc(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (value.length === 0 || value.length > MAX_IMAGE_DATA_URL) return false;
+  if (/[<>"']/.test(value)) return false;
+  if (/javascript:/i.test(value)) return false;
+  const match = value.match(/^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=\r\n]+)$/);
+  if (!match) return false;
+  try {
+    const payload = match[2].replace(/\s+/g, '');
+    if (payload.length === 0) return false;
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(payload)) return false;
+    const bytes = Buffer.from(payload, 'base64');
+    if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) return false;
+    const normalized = bytes.toString('base64').replace(/=+$/, '');
+    const source = payload.replace(/=+$/, '');
+    if (normalized !== source) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function imageNodeCount(nodes: CanvasNode[]): number {
+  let count = 0;
+  for (const node of nodes) if (node.type === 'image') count += 1;
+  return count;
 }
 
 function isNodeId(value: unknown): value is string {
@@ -230,20 +282,50 @@ function normalizeNode(raw: unknown, strict: boolean): CanvasNode | null {
   const r = raw as Record<string, unknown>;
   const rawType = r.type;
   const type: CanvasNodeType =
-    rawType === 'card' || rawType === 'note' || rawType === 'shape' || rawType === 'frame'
+    rawType === 'card' || rawType === 'note' || rawType === 'shape' || rawType === 'frame' || rawType === 'text' || rawType === 'image'
       ? rawType
       : 'note';
   const section = isNodeId(r.section) ? r.section : undefined;
   const parent = normalizeParent(r.parent, strict);
   const fontSize = normalizeFontSize(r.fontSize);
+  const align = ALIGNS.includes(r.textAlign as CanvasTextAlign) ? (r.textAlign as CanvasTextAlign) : undefined;
+  const id = nodeId(r.id, freshId('n'));
+  const x = clampNum(r.x, -100_000, 100_000, 0);
+  const y = clampNum(r.y, -100_000, 100_000, 0);
+  const w = clampNum(r.w, 60, 900, 220);
+  const defaultH = type === 'card' ? 120 : type === 'text' ? 64 : type === 'image' ? 180 : 100;
+  const h = clampNum(r.h, 40, 900, defaultH);
+  const color = COLORS.includes(r.color as CanvasColor) ? (r.color as CanvasColor) : 'yellow';
+  const text = typeof r.text === 'string' ? r.text.slice(0, MAX_TEXT) : '';
+
+  if (type === 'image') {
+    if (!isImageSrc(r.src)) {
+      if (strict) throw new Error('image nodes require a valid image data URL');
+      return null;
+    }
+    const alt = typeof r.alt === 'string' ? stripControlChars(r.alt).trim().slice(0, MAX_IMAGE_ALT) : '';
+    return {
+      id,
+      type: 'image',
+      src: r.src,
+      ...(alt ? { alt } : {}),
+      x,
+      y,
+      w,
+      h,
+      ...(section ? { section } : {}),
+      ...(parent ? { parent } : {}),
+    };
+  }
+
   const base: CanvasNodeBase = {
-    id: nodeId(r.id, freshId('n')),
-    text: typeof r.text === 'string' ? r.text.slice(0, MAX_TEXT) : '',
-    x: clampNum(r.x, -100_000, 100_000, 0),
-    y: clampNum(r.y, -100_000, 100_000, 0),
-    w: clampNum(r.w, 60, 900, 220),
-    h: clampNum(r.h, 40, 900, type === 'card' ? 120 : 100),
-    color: COLORS.includes(r.color as CanvasColor) ? (r.color as CanvasColor) : 'yellow',
+    id,
+    text,
+    x,
+    y,
+    w,
+    h,
+    color,
     ...(section ? { section } : {}),
     ...(parent ? { parent } : {}),
   };
@@ -252,18 +334,26 @@ function normalizeNode(raw: unknown, strict: boolean): CanvasNode | null {
   if (type === 'shape') {
     const shape = r.shape;
     if (!SHAPES.includes(shape as CanvasShapeKind)) {
-      if (strict) throw new Error("shape nodes require shape: 'rect' | 'ellipse' | 'diamond'");
+      if (strict) throw new Error("shape nodes require shape: 'rect' | 'ellipse' | 'diamond' | 'triangle'");
       return { ...base, type: 'shape', shape: 'rect' };
     }
-    const align = normalizeAlign(r.align, strict);
-    return { ...base, type: 'shape', shape: shape as CanvasShapeKind, ...(align ? { align } : {}) };
+    const shapeAlign = normalizeAlign(r.align, strict);
+    return { ...base, type: 'shape', shape: shape as CanvasShapeKind, ...(shapeAlign ? { align: shapeAlign } : {}) };
+  }
+  if (type === 'text') {
+    return {
+      ...base,
+      type: 'text',
+      ...(fontSize !== undefined ? { fontSize } : {}),
+      ...(align ? { textAlign: align } : {}),
+    };
   }
   return {
     ...base,
     type,
     done: r.done === true,
     ...(fontSize !== undefined ? { fontSize } : {}),
-    ...(ALIGNS.includes(r.textAlign as CanvasTextAlign) ? { textAlign: r.textAlign as CanvasTextAlign } : {}),
+    ...(align ? { textAlign: align } : {}),
   };
 }
 
@@ -365,6 +455,7 @@ export function loadCanvas(slug: unknown): ProjectCanvas {
     const rawEdges = Array.isArray(raw?.edges) ? (raw.edges as unknown[]) : [];
     const nodes: CanvasNode[] = [];
     let frames = 0;
+    let images = 0;
     for (const n of rawNodes) {
       if (nodes.length >= MAX_NODES) break;
       const node = normalizeNode(n, false);
@@ -372,6 +463,10 @@ export function loadCanvas(slug: unknown): ProjectCanvas {
       if (node.type === 'frame') {
         if (frames >= MAX_FRAMES) continue;
         frames += 1;
+      }
+      if (node.type === 'image') {
+        if (images >= MAX_IMAGES) continue;
+        images += 1;
       }
       nodes.push(node);
     }
@@ -431,12 +526,16 @@ export function saveCanvas(slug: unknown, input: unknown): ProjectCanvas {
     if (rawNodes.filter((n) => !!n && typeof n === 'object' && (n as Record<string, unknown>).type === 'frame').length > MAX_FRAMES) {
       throw new Error(`Too many canvas frames (max ${MAX_FRAMES})`);
     }
+    if (rawNodes.filter((n) => !!n && typeof n === 'object' && (n as Record<string, unknown>).type === 'image').length > MAX_IMAGES) {
+      throw new Error(`Too many canvas images (max ${MAX_IMAGES})`);
+    }
     const nodes: CanvasNode[] = [];
     for (const raw of rawNodes) {
       const n = normalizeNode(raw, true);
       if (n) nodes.push(n);
     }
     assertFrameCap(nodes);
+    if (imageNodeCount(nodes) > MAX_IMAGES) throw new Error(`Too many canvas images (max ${MAX_IMAGES})`);
     assertParentGraph(nodes);
     const ids = new Set(nodes.map((n) => n.id));
     const sections: CanvasSection[] = [];
@@ -512,6 +611,9 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ApplyCanvasOpsRe
           if (n.type === 'frame' && countFrames(doc.nodes) >= MAX_FRAMES) {
             throw new Error(`Too many canvas frames (max ${MAX_FRAMES})`);
           }
+          if (n.type === 'image' && imageNodeCount(doc.nodes) >= MAX_IMAGES) {
+            throw new Error(`Too many canvas images (max ${MAX_IMAGES})`);
+          }
           doc.nodes.push(n);
           appliedOps.push({ op: 'node-add', node: { ...n } });
           break;
@@ -523,7 +625,7 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ApplyCanvasOpsRe
           if (!target) continue;
           const p = r.patch && typeof r.patch === 'object' ? (r.patch as Record<string, unknown>) : {};
           const applied: CanvasNodePatch = {};
-          if (p.text !== undefined) {
+          if (p.text !== undefined && target.type !== 'image') {
             target.text = typeof p.text === 'string' ? p.text.slice(0, MAX_TEXT) : '';
             applied.text = target.text;
           }
@@ -543,26 +645,32 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ApplyCanvasOpsRe
             target.h = clampNum(p.h, 40, 900, target.h);
             applied.h = target.h;
           }
-          if (p.color !== undefined && COLORS.includes(p.color as CanvasColor)) {
+          if (p.color !== undefined && COLORS.includes(p.color as CanvasColor) && target.type !== 'image') {
             target.color = p.color as CanvasColor;
             applied.color = target.color;
           }
-          if (p.done !== undefined && target.type !== 'shape' && target.type !== 'frame') {
+          if (p.done !== undefined && (target.type === 'note' || target.type === 'card')) {
             target.done = p.done === true;
             applied.done = target.done;
           }
           const fontSize = normalizeFontSize(p.fontSize);
-          if (fontSize !== undefined && target.type !== 'shape' && target.type !== 'frame') {
+          if (fontSize !== undefined && (target.type === 'note' || target.type === 'card' || target.type === 'text')) {
             target.fontSize = fontSize;
             applied.fontSize = fontSize;
           }
-          if (ALIGNS.includes(p.textAlign as CanvasTextAlign) && target.type !== 'shape' && target.type !== 'frame') {
+          if (ALIGNS.includes(p.textAlign as CanvasTextAlign) && (target.type === 'note' || target.type === 'card' || target.type === 'text')) {
             target.textAlign = p.textAlign as CanvasTextAlign;
             applied.textAlign = target.textAlign;
           }
           if (p.align !== undefined && target.type === 'shape') {
             target.align = normalizeAlign(p.align, true);
             applied.align = target.align;
+          }
+          if (p.alt !== undefined && target.type === 'image') {
+            const alt = typeof p.alt === 'string' ? stripControlChars(p.alt).trim().slice(0, MAX_IMAGE_ALT) : '';
+            if (alt) target.alt = alt;
+            else delete target.alt;
+            applied.alt = alt || null;
           }
           if (p.section !== undefined) {
             if (isNodeId(p.section) && sectionIds.has(p.section)) target.section = p.section;
@@ -773,23 +881,32 @@ export function canvasNodeCount(slug: unknown): number {
 export function formatCanvasForContext(slug: unknown, maxChars: number = 1500): string {
   const { nodes, sections } = loadCanvas(slug);
   const byId = nodeMap(nodes);
-  const withText = nodes.filter((n) => plainText(n.text));
-  if (!withText.length) return '';
   const secName = (id?: string) => sections?.find((s) => s.id === id)?.name;
   const parentMarker = (id?: string) => {
-    const title = id ? plainText(byId.get(id)?.text ?? '') : '';
+    const parent = id ? byId.get(id) : undefined;
+    const title = parent && 'text' in parent ? plainText(parent.text) : '';
     return title ? ` in ${title}` : '';
   };
-  const lines = withText.map((n) => {
+  const lines: string[] = [];
+  for (const n of nodes) {
     const sec = n.section && secName(n.section) ? ` [${secName(n.section)}]` : '';
+    if (n.type === 'image') {
+      lines.push(`- [image]${sec} ${plainText(n.alt || '') || '(image)'}${parentMarker(n.parent)}`);
+      continue;
+    }
+    const clean = plainText(n.text);
+    if (!clean) continue;
     if (n.type === 'shape') {
-      return `- [shape:${n.shape}]${sec} ${plainText(n.text)}${parentMarker(n.parent)}`;
+      lines.push(`- [shape:${n.shape}]${sec} ${clean}${parentMarker(n.parent)}`);
+    } else if (n.type === 'frame') {
+      lines.push(`- [frame: ${clean}]${sec}${parentMarker(n.parent)}`);
+    } else if (n.type === 'text') {
+      lines.push(`- [text]${sec} ${clean}${parentMarker(n.parent)}`);
+    } else {
+      lines.push(`- [${n.type === 'card' ? (n.done ? 'done' : 'task') : 'note'}]${sec} ${clean}${parentMarker(n.parent)}`);
     }
-    if (n.type === 'frame') {
-      return `- [frame: ${plainText(n.text)}]${sec}${parentMarker(n.parent)}`;
-    }
-    return `- [${n.type === 'card' ? (n.done ? 'done' : 'task') : 'note'}]${sec} ${n.text.trim()}`;
-  });
+  }
+  if (!lines.length) return '';
   const doneCount = nodes.filter((n) => n.type === 'card' && n.done).length;
   let text = `[Planning canvas]\n${lines.join('\n')}`;
   if (doneCount > 0) text += `\n(${doneCount} completed card(s))`;

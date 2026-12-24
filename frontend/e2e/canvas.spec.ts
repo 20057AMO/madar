@@ -1,4 +1,4 @@
-import { test, expect } from './fixtures';
+import { test, expect, type Page } from './fixtures';
 import jwt from 'jsonwebtoken';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +13,73 @@ function readEnvValue(key: string): string | null {
   if (!fs.existsSync(envFile)) return null;
   const line = fs.readFileSync(envFile, 'utf8').split(/\r?\n/).find((entry) => entry.trim().startsWith(`${key}=`));
   return line ? line.slice(line.indexOf('=') + 1).trim() : null;
+}
+
+// 1x1 transparent PNG — small enough to sit far under every image cap.
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+  'base64'
+);
+const TINY_PNG_SRC = `data:image/png;base64,${TINY_PNG.toString('base64')}`;
+
+/** Admin token + headers read the same way the tests above do (repo .env secret, else the container's). */
+function canvasAdminAuth(jti: string): { token: string; headers: Record<string, string>; secret: string } {
+  const container = process.env.WSD_TEST_CONTAINER || 'wsd-pro';
+  const secret = readEnvValue('JWT_SECRET') ||
+    execFileSync('docker', ['exec', container, 'cat', '/app/data/jwt.secret'], { encoding: 'utf8' }).trim();
+  const users = JSON.parse(execFileSync('docker', ['exec', container, 'cat', '/app/data/users.json'], { encoding: 'utf8' }));
+  const admin = users.users?.find((entry: { id?: string; role?: string }) => entry.id && entry.role === 'admin')
+    || users.users?.find((entry: { id?: string }) => entry.id);
+  if (!admin?.id) throw new Error('No existing user is available in the running container');
+  const token = jwt.sign(
+    { id: admin.id, username: admin.username, role: admin.role, tv: admin.tokenVersion || 0, jti },
+    secret,
+    { expiresIn: '10m' }
+  );
+  return { token, secret, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } };
+}
+
+async function makeCanvasProject(prefix: string, seedNodes: unknown[] = []) {
+  const auth = canvasAdminAuth(`${prefix}-e2e`);
+  const slug = `${prefix}-${Date.now().toString(36)}`;
+  const created = await fetch(`${BASE}/api/projects`, {
+    method: 'POST',
+    headers: auth.headers,
+    body: JSON.stringify({ name: 'Canvas Miro Test', slug }),
+  });
+  expect(created.status, 'create a temporary project for the Miro-node journey').toBe(201);
+  if (seedNodes.length) {
+    const seeded = await fetch(`${BASE}/api/projects/${slug}/canvas`, {
+      method: 'PUT',
+      headers: auth.headers,
+      body: JSON.stringify({ version: 1, nodes: seedNodes, edges: [] }),
+    });
+    expect(seeded.status, 'seed the canvas board').toBe(200);
+  }
+  return { slug, ...auth };
+}
+
+async function readCanvasDoc(slug: string, headers: Record<string, string>) {
+  const response = await fetch(`${BASE}/api/projects/${slug}/canvas`, { headers });
+  expect(response.status).toBe(200);
+  return response.json();
+}
+
+type CanvasPage = Page;
+
+async function openCanvasTab(page: CanvasPage, slug: string, token: string) {
+  await page.addInitScript((value) => {
+    localStorage.setItem('wsd.token', value);
+    localStorage.setItem('wsd.lang', 'en');
+  }, token);
+  await page.goto(`${BASE}/#/project/${slug}?tab=canvas`);
+  await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+}
+
+/** Open the Add menu and pick an item by its accessible name (aria-label on the menuitem). */
+async function pickFromAddMenu(page: CanvasPage, itemName: string) {
+  await page.getByRole('button', { name: 'Add to canvas' }).click();
+  await page.getByRole('menuitem', { name: itemName }).click();
 }
 
 test('canvas section creation works with a mouse click and persists', async ({ page }) => {
@@ -595,6 +662,268 @@ test('canvas z-order and edge labels synchronize across collaborators', async ({
     }
     if (collaboratorId) {
       await fetch(`${BASE}/api/users/${collaboratorId}`, { method: 'DELETE', headers });
+    }
+  }
+});
+
+test('canvas Add → Text creates a text node, accepts typing, and persists after reload', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-text-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await pickFromAddMenu(page, 'Text');
+
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    await editor.fill('Standalone heading');
+    await editor.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const node = canvas.nodes.find((entry: { type: string }) => entry.type === 'text');
+      return node ? { text: node.text, id: node.id } : null;
+    }).toEqual(expect.objectContaining({ text: 'Standalone heading' }));
+    const created = (await readCanvasDoc(slug, headers)).nodes.find((entry: { type: string }) => entry.type === 'text');
+    expect(created.text).toBe('Standalone heading');
+
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    await expect(page.locator(`.cn-node[data-id="${created.id}"] .cn-text`)).toHaveText('Standalone heading');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas Add → Image creates an image node rendering an <img>, alt edits persist, and an over-cap pick is refused with a notice', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-image-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      pickFromAddMenu(page, 'Choose an image to add to the canvas'),
+    ]);
+    await chooser.setFiles({ name: 'tiny.png', mimeType: 'image/png', buffer: TINY_PNG });
+
+    await expect(page.locator('.cn-node.image img.cn-image')).toHaveCount(1);
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const node = canvas.nodes.find((entry: { type: string }) => entry.type === 'image');
+      return node ? { srcPrefix: String(node.src).slice(0, 22), hasTextField: 'text' in node } : null;
+    }).toEqual({ srcPrefix: 'data:image/png;base64,', hasTextField: false });
+
+    // Alt editing lives in the selection bar for an image node.
+    const imageEl = page.locator('.cn-node.image');
+    await imageEl.click();
+    const altInput = page.getByRole('textbox', { name: 'Image description' });
+    await expect(altInput).toBeVisible();
+    await altInput.fill('Tiny diagram');
+    await altInput.press('Enter');
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.find((entry: { type: string }) => entry.type === 'image')?.alt;
+    }).toBe('Tiny diagram');
+    await expect(page.locator('.cn-node.image img.cn-image')).toHaveAttribute('alt', 'Tiny diagram');
+
+    // A PNG over the 1 MiB cap is refused before reading — notice, no new node.
+    const [bigChooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      pickFromAddMenu(page, 'Choose an image to add to the canvas'),
+    ]);
+    await bigChooser.setFiles({ name: 'big.png', mimeType: 'image/png', buffer: Buffer.alloc(1_048_577, 0x07) });
+    await expect(page.locator('.cn-notice')).toContainText('too large');
+    await expect(page.locator('.cn-node.image')).toHaveCount(1);
+    const canvas = await readCanvasDoc(slug, headers);
+    expect(canvas.nodes.filter((entry: { type: string }) => entry.type === 'image')).toHaveLength(1);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas image cap: picking a seventh image shows the cap notice and adds nothing', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const sixImages = Array.from({ length: 6 }, (_, i) => ({
+    id: `seed-img-${i}`, type: 'image', src: TINY_PNG_SRC, alt: `Seed ${i}`,
+    x: 40 + i * 280, y: 80, w: 240, h: 160,
+  }));
+  const { slug, token, headers } = await makeCanvasProject(`canvas-imgcap-${testInfo.retry}`, sixImages);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-node.image')).toHaveCount(6);
+
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      pickFromAddMenu(page, 'Choose an image to add to the canvas'),
+    ]);
+    await chooser.setFiles({ name: 'tiny.png', mimeType: 'image/png', buffer: TINY_PNG });
+    await expect(page.locator('.cn-notice')).toContainText('Image limit reached (6 images)');
+    await expect(page.locator('.cn-node.image')).toHaveCount(6);
+    const canvas = await readCanvasDoc(slug, headers);
+    expect(canvas.nodes.filter((entry: { type: string }) => entry.type === 'image')).toHaveLength(6);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas shape picker creates a triangle that persists with its text', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-triangle-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await pickFromAddMenu(page, 'Triangle');
+
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    await editor.fill('Warning triangle');
+    await editor.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const node = canvas.nodes.find((entry: { shape?: string }) => entry.shape === 'triangle');
+      return node ? { type: node.type, text: node.text } : null;
+    }).toEqual({ type: 'shape', text: 'Warning triangle' });
+    await expect(page.locator('.cn-node.cn-shape-triangle')).toHaveCount(1);
+    await expect(page.locator('.cn-node.cn-shape-triangle .cn-shape-body.cn-shape-triangle')).toHaveCount(1);
+
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    await expect(page.locator('.cn-node.cn-shape-triangle .cn-text')).toHaveText('Warning triangle');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas clipboard: copying a shape+image+text selection and pasting preserves types and fields (no collapse to note)', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const seed = [
+    { id: 'clip-shape', type: 'shape', shape: 'triangle', text: 'Fragile', x: 40, y: 80, w: 160, h: 120, color: 'red' },
+    { id: 'clip-image', type: 'image', src: TINY_PNG_SRC, alt: 'Diagram', x: 320, y: 80, w: 240, h: 160 },
+    { id: 'clip-text', type: 'text', text: 'Clipboard heading', x: 640, y: 80, w: 260, h: 64, color: 'blue', fontSize: 20 },
+  ];
+  const { slug, token, headers } = await makeCanvasProject(`canvas-clip-${testInfo.retry}`, seed);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-node')).toHaveCount(3);
+
+    // Select all (click a node first so the canvas owns keyboard focus), copy via the selection bar.
+    await page.locator('.cn-node[data-id="clip-shape"]').click();
+    await page.keyboard.press('Control+A');
+    await page.getByRole('button', { name: 'Copy selected' }).click();
+    await expect(page.locator('.cn-notice')).toContainText('Copied 3 node(s)');
+
+    // Refocus the board, then paste — the sanitizer must keep every Miro type intact.
+    await page.locator('.cn-node[data-id="clip-shape"]').click();
+    await page.keyboard.press('Control+V');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.length;
+    }).toBe(6);
+    const canvas = await readCanvasDoc(slug, headers);
+    const pasted = canvas.nodes.filter((entry: { id: string }) => !entry.id.startsWith('clip-'));
+    expect(pasted).toHaveLength(3);
+    const pastedShape = pasted.find((entry: any) => entry.type === 'shape');
+    expect(pastedShape?.shape).toBe('triangle');
+    expect(pastedShape?.text).toBe('Fragile');
+    const pastedImage = pasted.find((entry: any) => entry.type === 'image');
+    expect(pastedImage?.alt).toBe('Diagram');
+    expect(pastedImage?.src).toBe(TINY_PNG_SRC);
+    const pastedText = pasted.find((entry: any) => entry.type === 'text');
+    expect(pastedText?.text).toBe('Clipboard heading');
+    expect(pastedText?.fontSize).toBe(20);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas clipboard: a pasted image with non-canonical base64 trailing bits (AB==) is dropped, not collapsed to a note, and later edits still work', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-clipbad-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+
+    // Paste goes through the real system-clipboard seam (pasteFromClipboard
+    // reads navigator.clipboard first), so grant clipboard access and stage
+    // the crafted payload exactly as a foreign app would.
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+    await page.evaluate(async (payload) => {
+      await navigator.clipboard.writeText(payload);
+    }, JSON.stringify({
+      nodes: [
+        { id: 'bad-img', type: 'image', src: 'data:image/png;base64,AB==', alt: 'Bad bits', x: 40, y: 80, w: 240, h: 160 },
+        { id: 'good-text', type: 'text', text: 'Survives the paste', x: 360, y: 80, w: 260, h: 64, color: 'blue', fontSize: 20 },
+      ],
+      edges: [],
+    }));
+
+    await page.locator('.canvas-root').click({ position: { x: 16, y: 16 } });
+    await page.keyboard.press('Control+V');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.map((entry: { type: string }) => entry.type);
+    }).toEqual(['text']);
+    const canvas = await readCanvasDoc(slug, headers);
+    expect(canvas.nodes).toHaveLength(1);
+    expect(canvas.nodes[0].text).toBe('Survives the paste');
+    expect(canvas.nodes.some((entry: any) => entry.type === 'image' || entry.type === 'note')).toBe(false);
+
+    // The refused image must not wedge the board: a normal add still lands.
+    await pickFromAddMenu(page, 'Text');
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    await editor.fill('After the bad paste');
+    await editor.press('Enter');
+    await expect.poll(async () => {
+      const after = await readCanvasDoc(slug, headers);
+      return after.nodes.filter((entry: { type: string }) => entry.type === 'text').length;
+    }).toBe(2);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas read-only viewer cannot add text or image nodes', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers, secret } = await makeCanvasProject(`canvas-readonly-${testInfo.retry}`, [
+    { id: 'seed-text', type: 'text', text: 'Seeded heading', x: 40, y: 80, w: 260, h: 64, color: 'blue' },
+  ]);
+  let viewerId: string | null = null;
+  try {
+    const viewerRes = await fetch(`${BASE}/api/users`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ username: `canvas-viewer-${Date.now().toString(36)}`, password: 'Canvas-viewer-1', role: 'viewer' }),
+    });
+    expect(viewerRes.status, 'create a viewer member').toBe(201);
+    const viewer = await viewerRes.json();
+    viewerId = viewer.id;
+    const memberRes = await fetch(`${BASE}/api/projects/${slug}/members`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ userId: viewer.id, role: 'viewer' }),
+    });
+    expect(memberRes.status, 'add the viewer as a project member').toBe(200);
+    const viewerToken = jwt.sign(
+      { id: viewer.id, username: viewer.username, role: 'viewer', tv: viewer.tokenVersion || 0, jti: 'canvas-readonly-e2e' },
+      secret,
+      { expiresIn: '10m' }
+    );
+
+    await openCanvasTab(page, slug, viewerToken);
+    await expect(page.locator('.cn-node[data-id="seed-text"] .cn-text')).toHaveText('Seeded heading');
+    await expect(page.getByRole('button', { name: 'Add to canvas' })).toHaveCount(0);
+    await expect(page.locator('.cn-image-input')).toHaveCount(0);
+    await expect(page.getByRole('menuitem', { name: 'Text' })).toHaveCount(0);
+    await expect(page.getByRole('menuitem', { name: 'Choose an image to add to the canvas' })).toHaveCount(0);
+    // Selecting the node shows no editing selection bar for a viewer either.
+    await page.locator('.cn-node[data-id="seed-text"]').click();
+    await expect(page.getByRole('textbox', { name: 'Image description' })).toHaveCount(0);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+    if (viewerId) {
+      await fetch(`${BASE}/api/users/${viewerId}`, { method: 'DELETE', headers });
     }
   }
 });

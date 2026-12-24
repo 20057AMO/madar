@@ -36,6 +36,13 @@ import {
   TextAlignStart,
   TextAlignCenter,
   TextAlignEnd,
+  Square,
+  Circle,
+  Diamond,
+  Triangle,
+  Frame,
+  Type,
+  Image as ImageIcon,
 } from 'lucide-preact';
 import {
   getProjectCanvas,
@@ -45,8 +52,12 @@ import {
   saveProjectNotes,
   avatarUrl,
   CANVAS_EDGE_LABEL_MAX,
+  CANVAS_MAX_IMAGES,
+  CANVAS_IMAGE_MAX_BYTES,
+  CANVAS_IMAGE_MAX_DATA_URL_LEN,
+  CANVAS_IMAGE_ALT_MAX,
 } from '../api';
-import type { CanvasNode, CanvasColor, ProjectCanvas, CanvasNodeType, CanvasEdge, CanvasSection, NoteItem, CanvasOp } from '../api';
+import type { CanvasNode, CanvasColor, ProjectCanvas, CanvasNodeType, CanvasEdge, CanvasSection, NoteItem, CanvasOp, CanvasShapeKind } from '../api';
 import { useI18n } from '../i18n';
 import { ConfirmModal } from './ConfirmModal';
 import { useCanvasCursors, peerColor } from '../useCanvasCursors';
@@ -152,6 +163,7 @@ function diffDocs(prev: ProjectCanvas, next: ProjectCanvas): CanvasOp[] {
     if (before.fontSize !== n.fontSize) patch.fontSize = n.fontSize;
     if (before.textAlign !== n.textAlign) patch.textAlign = n.textAlign;
     if (before.align !== n.align) patch.align = n.align;
+    if (before.alt !== n.alt) patch.alt = n.alt;
     if (before.parent !== n.parent) patch.parent = n.parent ?? null;
     if (Object.keys(patch).length) ops.push({ op: 'node-patch', id: n.id, patch });
   }
@@ -331,31 +343,85 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+const CLIPBOARD_IMAGE_SRC_RE = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=\r\n]+)$/;
+const CLIPBOARD_B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const CLIPBOARD_SHAPES: CanvasShapeKind[] = ['rect', 'ellipse', 'diamond', 'triangle'];
+
+function isClipboardImageSrc(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length === 0 || v.length > CANVAS_IMAGE_MAX_DATA_URL_LEN) return false;
+  if (/[<>"']/.test(v)) return false;
+  const match = v.match(CLIPBOARD_IMAGE_SRC_RE);
+  if (!match) return false;
+  const payload = match[2].replace(/\s+/g, '');
+  if (payload.length === 0 || payload.length % 4 !== 0) return false;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(payload)) return false;
+  const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+  if (padding === 2 && (CLIPBOARD_B64.indexOf(payload[payload.length - 3]) & 0x0f) !== 0) return false;
+  if (padding === 1 && (CLIPBOARD_B64.indexOf(payload[payload.length - 2]) & 0x03) !== 0) return false;
+  const decodedBytes = (payload.length * 3) / 4 - padding;
+  return decodedBytes > 0 && decodedBytes <= CANVAS_IMAGE_MAX_BYTES;
+}
+
 /** Defensive shape for anything parsed out of a system clipboard. */
 function sanitizeClipboardPayload(nodes: unknown, edges: unknown): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
   const clean: CanvasNode[] = [];
   const rawNodes = Array.isArray(nodes) ? nodes.slice(0, MAX_NODES) : [];
+  let imageCount = 0;
   for (const raw of rawNodes) {
     if (!raw || typeof raw !== 'object') continue;
     const r = raw as Record<string, unknown>;
-    const type: CanvasNodeType = r.type === 'card' ? 'card' : 'note';
+    const type = r.type;
+    if (type !== 'note' && type !== 'card' && type !== 'shape' && type !== 'frame' && type !== 'text' && type !== 'image') continue;
     const num = (v: unknown, dflt: number) => (typeof v === 'number' && Number.isFinite(v) ? v : dflt);
-    clean.push({
+    const base: CanvasNode = {
       id: typeof r.id === 'string' && r.id ? r.id : freshId('n'),
       type,
-      text: typeof r.text === 'string' ? r.text.slice(0, MAX_TEXT) : '',
       x: clamp(num(r.x, 0), -100_000, 100_000),
       y: clamp(num(r.y, 0), -100_000, 100_000),
-      w: clamp(num(r.w, 220), 60, 900),
-      h: clamp(num(r.h, type === 'card' ? 120 : 100), 40, 900),
-      color: COLORS.includes(r.color as CanvasColor) ? (r.color as CanvasColor) : 'yellow',
-      done: r.done === true,
+      w: clamp(num(r.w, type === 'text' ? 260 : type === 'shape' ? 160 : type === 'frame' ? 420 : type === 'image' ? 240 : 220), 60, 900),
+      h: clamp(num(r.h, type === 'card' ? 120 : type === 'text' ? 60 : type === 'shape' ? 120 : type === 'frame' ? 280 : type === 'image' ? 160 : 100), 40, 900),
       ...(typeof r.section === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(r.section) ? { section: r.section } : {}),
-      ...(typeof r.fontSize === 'number' && Number.isFinite(r.fontSize) ? { fontSize: clamp(Math.round(r.fontSize), 10, 36) } : {}),
-      ...(r.textAlign === 'left' || r.textAlign === 'center' || r.textAlign === 'right' ? { textAlign: r.textAlign } : {}),
-    });
+      ...(typeof r.parent === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(r.parent) ? { parent: r.parent } : {}),
+    };
+    if (type === 'image') {
+      if (!isClipboardImageSrc(r.src)) continue;
+      if (imageCount >= CANVAS_MAX_IMAGES) continue;
+      imageCount += 1;
+      clean.push({
+        ...base,
+        src: r.src,
+        ...(typeof r.alt === 'string' && r.alt ? { alt: r.alt.slice(0, CANVAS_IMAGE_ALT_MAX) } : {}),
+      });
+      continue;
+    }
+    const color: CanvasColor = COLORS.includes(r.color as CanvasColor) ? (r.color as CanvasColor) : 'yellow';
+    const text = typeof r.text === 'string' ? r.text.slice(0, MAX_TEXT) : '';
+    const fontSize = typeof r.fontSize === 'number' && Number.isFinite(r.fontSize) ? clamp(Math.round(r.fontSize), 10, 36) : undefined;
+    const textAlign = r.textAlign === 'left' || r.textAlign === 'center' || r.textAlign === 'right' ? r.textAlign : undefined;
+    if (type === 'shape') {
+      const shape: CanvasShapeKind = CLIPBOARD_SHAPES.includes(r.shape as CanvasShapeKind) ? (r.shape as CanvasShapeKind) : 'rect';
+      const align = r.align === 'left' || r.align === 'center' || r.align === 'right' ? r.align : undefined;
+      clean.push({ ...base, text, color, shape, ...(align ? { align } : {}) });
+    } else if (type === 'frame') {
+      clean.push({ ...base, text, color });
+    } else if (type === 'text') {
+      clean.push({
+        ...base, text, color,
+        ...(fontSize !== undefined ? { fontSize } : {}),
+        ...(textAlign ? { textAlign } : {}),
+      });
+    } else {
+      clean.push({
+        ...base, text, color, done: r.done === true,
+        ...(fontSize !== undefined ? { fontSize } : {}),
+        ...(textAlign ? { textAlign } : {}),
+      });
+    }
   }
   const ids = new Set(clean.map((n) => n.id));
+  for (const n of clean) {
+    if (n.parent && !ids.has(n.parent)) delete n.parent;
+  }
   const cleanEdges: CanvasEdge[] = [];
   const rawEdges = Array.isArray(edges) ? edges.slice(0, MAX_EDGES) : [];
   for (const raw of rawEdges) {
@@ -363,7 +429,8 @@ function sanitizeClipboardPayload(nodes: unknown, edges: unknown): { nodes: Canv
     const r = raw as Record<string, unknown>;
     if (typeof r.from !== 'string' || typeof r.to !== 'string') continue;
     if (!ids.has(r.from) || !ids.has(r.to) || r.from === r.to) continue;
-    cleanEdges.push({ id: freshId('e'), from: r.from, to: r.to });
+    const label = typeof r.label === 'string' ? r.label.slice(0, CANVAS_EDGE_LABEL_MAX) : '';
+    cleanEdges.push({ id: freshId('e'), from: r.from, to: r.to, ...(label ? { label } : {}) });
   }
   return { nodes: clean, edges: cleanEdges };
 }
@@ -391,6 +458,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const [selNodes, setSelNodes] = useState<string[]>([]);
   const [selEdge, setSelEdge] = useState<string | null>(null);
   const [edgeLabelDraft, setEdgeLabelDraft] = useState('');
+  const [altDraft, setAltDraft] = useState('');
+  const [imageReadBusy, setImageReadBusy] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   // Primary (first) selected node — most UI reads only the head of the set.
   const selNode = selNodes[0] ?? null;
   const [editing, setEditing] = useState<string | null>(null);
@@ -413,6 +483,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   useEffect(() => {
     setEdgeLabelDraft(doc?.edges.find((edge) => edge.id === selEdge)?.label ?? '');
   }, [doc?.edges, selEdge]);
+  useEffect(() => {
+    setAltDraft(doc?.nodes.find((node) => node.id === selNode)?.alt ?? '');
+  }, [selNode]);
   /** Cascade counter so rapid adds never stack new nodes on the viewport center. */
   const addSeqRef = useRef(0);
 
@@ -814,21 +887,31 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     const maxNew = MAX_NODES - d.nodes.length;
     if (maxNew <= 0) { setNotice(t('canvas.noticeLimitNodes', { max: MAX_NODES })); return; }
     const budget = Math.min(selNodes.length, maxNew);
-    const src = selNodes.slice(0, budget).map((id) => d.nodes.find((n) => n.id === id)).filter(Boolean) as CanvasNode[];
+    let imageRoom = CANVAS_MAX_IMAGES - d.nodes.filter((n) => n.type === 'image').length;
+    const src = selNodes.slice(0, budget).map((id) => d.nodes.find((n) => n.id === id)).filter((n): n is CanvasNode => Boolean(n)).filter((n) => {
+      if (n.type !== 'image') return true;
+      if (imageRoom <= 0) return false;
+      imageRoom -= 1;
+      return true;
+    }) as CanvasNode[];
     if (!src.length) return;
     // Map old id → new id so internal edges can be re-wired.
     const idMap: Record<string, string> = {};
-    const nodes: CanvasNode[] = src.map((s) => {
-      const id = freshId('n');
-      idMap[s.id] = id;
-      return { ...s, id, x: s.x + 24, y: s.y + 24 };
-    });
+    for (const s of src) idMap[s.id] = freshId('n');
+    const nodes: CanvasNode[] = src.map((s) => ({
+      ...s,
+      id: idMap[s.id],
+      x: s.x + 24,
+      y: s.y + 24,
+      ...(s.parent && idMap[s.parent] ? { parent: idMap[s.parent] } : {}),
+    }));
     // Duplicate any internal edges between the selected nodes.
     const srcIds = src.map((n) => n.id);
     const newEdges: CanvasEdge[] = internalEdges(srcIds).map((e) => ({
       id: freshId('e'),
       from: idMap[e.from],
       to: idMap[e.to],
+      ...(e.label ? { label: e.label } : {}),
     }));
     const newIds = nodes.map((n) => n.id);
     mutate((prev) => ({
@@ -867,18 +950,29 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     if (maxNew <= 0) { setNotice(t('canvas.noticeLimitNodes', { max: MAX_NODES })); return; }
     const budget = Math.min(nodes.length, maxNew);
     if (budget < nodes.length) setNotice(t('canvas.noticePasteCapped', { n: budget, total: nodes.length }));
+    let imageRoom = CANVAS_MAX_IMAGES - d.nodes.filter((n) => n.type === 'image').length;
+    let imageDropped = false;
+    const pasted = nodes.slice(0, budget).filter((n) => {
+      if (n.type !== 'image') return true;
+      if (imageRoom <= 0) { imageDropped = true; return false; }
+      imageRoom -= 1;
+      return true;
+    });
+    if (imageDropped) setNotice(t('canvas.noticeImageCap', { max: CANVAS_MAX_IMAGES }));
     const off = 24 + pasteCountRef.current * 20;
     pasteCountRef.current += 1;
     const idMap: Record<string, string> = {};
-    const newNodes: CanvasNode[] = nodes.slice(0, budget).map((n) => {
-      const id = freshId('n');
-      idMap[n.id] = id;
-      return { ...n, id, x: n.x + off, y: n.y + off };
-    });
-    // Re-wire edges whose both endpoints were pasted.
+    for (const n of pasted) idMap[n.id] = freshId('n');
+    const newNodes: CanvasNode[] = pasted.map((n) => ({
+      ...n,
+      id: idMap[n.id],
+      x: n.x + off,
+      y: n.y + off,
+      ...(n.parent && idMap[n.parent] ? { parent: idMap[n.parent] } : {}),
+    }));
     const newEdges: CanvasEdge[] = edges
       .filter((e) => idMap[e.from] && idMap[e.to])
-      .map((e) => ({ id: freshId('e'), from: idMap[e.from], to: idMap[e.to] }));
+      .map((e) => ({ id: freshId('e'), from: idMap[e.from], to: idMap[e.to], ...(e.label ? { label: e.label } : {}) }));
     mutate((prev) => ({
       ...prev,
       nodes: [...prev.nodes, ...newNodes],
@@ -922,21 +1016,27 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     const ids = new Set(selNodes);
     const current = docRef.current;
     if (!current || !ids.size) return;
-    const targets = current.nodes.filter((node) => ids.has(node.id));
-    const changesSelection = targets.some((node) =>
-      (patch.fontSize !== undefined && node.fontSize !== patch.fontSize) ||
-      (patch.textAlign !== undefined && node.textAlign !== patch.textAlign)
-    );
+    const applyTo = (node: CanvasNode): CanvasNode => {
+      if (node.type === 'image' || node.type === 'frame') return node;
+      if (node.type === 'shape') return patch.textAlign !== undefined ? { ...node, align: patch.textAlign } : node;
+      return { ...node, ...patch };
+    };
+    const changesSelection = current.nodes.some((node) => {
+      if (!ids.has(node.id)) return false;
+      const next = applyTo(node);
+      return next.fontSize !== node.fontSize || next.textAlign !== node.textAlign || next.align !== node.align;
+    });
     if (!changesSelection) return;
     mutate((d) => ({
       ...d,
-      nodes: d.nodes.map((node) => ids.has(node.id) ? { ...node, ...patch } : node),
+      nodes: d.nodes.map((node) => (ids.has(node.id) ? applyTo(node) : node)),
     }));
   };
 
   const setColor = (nodeId: string, color: CanvasColor) => patchNode(nodeId, { color });
 
-  const addNode = (type: CanvasNodeType, atWorld?: { x: number; y: number }) => {
+  const addNode = (type: CanvasNodeType, atWorld?: { x: number; y: number }, shapeKind?: CanvasShapeKind) => {
+    if (type === 'image') return;
     if (docRef.current && docRef.current.nodes.length >= MAX_NODES) {
       setNotice(t('canvas.noticeLimitNodes', { max: MAX_NODES }));
       return;
@@ -951,22 +1051,109 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     const offX = (seq % 4) * 90;
     const offY = Math.floor(seq / 4) * 90;
     const id = freshId('n');
-    const node: CanvasNode = {
+    const dims = type === 'text' ? { w: 260, h: 60 } : type === 'shape' ? { w: 160, h: 120 } : type === 'frame' ? { w: 420, h: 280 } : { w: 220, h: type === 'card' ? 120 : 100 };
+    const base: CanvasNode = {
       id,
       type,
       text: '',
-      x: cx - 110 + offX,
-      y: cy - 50 + offY,
-      w: 220,
-      h: type === 'card' ? 120 : 100,
+      x: cx - dims.w / 2 + offX,
+      y: cy - dims.h / 2 + offY,
+      w: dims.w,
+      h: dims.h,
       color: type === 'card' ? 'blue' : 'yellow',
-      done: false,
     };
+    const node: CanvasNode =
+      type === 'shape'
+        ? { ...base, shape: shapeKind ?? 'rect', align: 'center' }
+        : type === 'frame'
+          ? base
+          : type === 'text'
+            ? { ...base, fontSize: 18 }
+            : { ...base, done: false };
     mutate((d) => ({ ...d, nodes: [...d.nodes, node] }));
     setSelNodes([id]);
     setSelEdge(null);
     setEditing(id); // type straight into the new node
     setMenuOpen(false);
+    if (type === 'shape') {
+      const shapeKey = node.shape === 'ellipse' ? 'canvas.shapeEllipse' : node.shape === 'diamond' ? 'canvas.shapeDiamond' : node.shape === 'triangle' ? 'canvas.shapeTriangle' : 'canvas.shapeRect';
+      setNotice(t('canvas.statusShapeAdded', { shape: t(shapeKey) }));
+    } else if (type === 'frame') setNotice(t('canvas.statusFrameAdded'));
+    else if (type === 'text') setNotice(t('canvas.statusTextAdded'));
+  };
+
+  const createImageNode = (src: string, naturalW: number, naturalH: number) => {
+    const d = docRef.current;
+    if (!d || d.nodes.length >= MAX_NODES) {
+      if (d) setNotice(t('canvas.noticeLimitNodes', { max: MAX_NODES }));
+      return;
+    }
+    const el = containerRef.current;
+    const r = el?.getBoundingClientRect();
+    const cx = r ? (r.width / 2 - viewRef.current.x) / viewRef.current.z : 60;
+    const cy = r ? (r.height / 2 - viewRef.current.y) / viewRef.current.z : 60;
+    const seq = addSeqRef.current++;
+    const offX = (seq % 4) * 90;
+    const offY = Math.floor(seq / 4) * 90;
+    const nw = naturalW > 0 ? naturalW : 240;
+    const nh = naturalH > 0 ? naturalH : 160;
+    const scale = Math.min(1, 240 / nw, 160 / nh);
+    const w = Math.max(60, Math.round(nw * scale));
+    const h = Math.max(60, Math.round(nh * scale));
+    const id = freshId('n');
+    const node: CanvasNode = { id, type: 'image', src, x: cx - w / 2 + offX, y: cy - h / 2 + offY, w, h };
+    mutate((prev) => ({ ...prev, nodes: [...prev.nodes, node] }));
+    setSelNodes([id]);
+    setSelEdge(null);
+    setNotice(t('canvas.statusImageAdded'));
+  };
+
+  const onImagePicked = (e: any) => {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0] ?? null;
+    input.value = '';
+    if (!file) return;
+    const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+    if (!allowed.includes(file.type)) { setNotice(t('canvas.noticeImageType')); return; }
+    if (file.size > CANVAS_IMAGE_MAX_BYTES) { setNotice(t('canvas.noticeImageTooLarge', { max: CANVAS_IMAGE_MAX_BYTES })); return; }
+    const d = docRef.current;
+    if (d && d.nodes.filter((n) => n.type === 'image').length >= CANVAS_MAX_IMAGES) {
+      setNotice(t('canvas.noticeImageCap', { max: CANVAS_MAX_IMAGES }));
+      return;
+    }
+    setImageReadBusy(true);
+    const reader = new FileReader();
+    reader.onerror = () => { setImageReadBusy(false); setNotice(t('canvas.noticeImageType')); };
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl || dataUrl.length > CANVAS_IMAGE_MAX_DATA_URL_LEN) {
+        setImageReadBusy(false);
+        setNotice(t('canvas.noticeImageTooLarge', { max: CANVAS_IMAGE_MAX_BYTES }));
+        return;
+      }
+      const probe = new Image();
+      probe.onload = () => {
+        setImageReadBusy(false);
+        createImageNode(dataUrl, probe.naturalWidth, probe.naturalHeight);
+      };
+      probe.onerror = () => { setImageReadBusy(false); setNotice(t('canvas.noticeImageType')); };
+      probe.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const pickImage = () => {
+    setMenuOpen(false);
+    imageInputRef.current?.click();
+  };
+
+  const commitAlt = () => {
+    if (!selNode) return;
+    const node = docRef.current?.nodes.find((n) => n.id === selNode);
+    if (!node || node.type !== 'image') return;
+    const alt = altDraft.slice(0, CANVAS_IMAGE_ALT_MAX);
+    if ((node.alt ?? '') === alt) return;
+    patchNode(node.id, { alt });
   };
 
   const addEdge = (from: string, to: string) => {
@@ -1483,7 +1670,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       if (target.closest?.('.modal-overlay')) return;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (target.isContentEditable) return;
-      if ((tag === 'BUTTON' || tag === 'A' || target.closest?.('[role="button"]')) && e.key !== ' ') return;
+      if ((tag === 'BUTTON' || tag === 'A' || target.closest?.('[role="button"]')) && e.key !== ' ' && !meta) return;
       if (meta && (e.key === 'z' || e.key === 'Z' || e.key === 'y' || e.key === 'Y')) {
         e.preventDefault();
         if ((e.key === 'y' || e.key === 'Y') || e.shiftKey) redo();
@@ -1928,7 +2115,8 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const startEdit = (id: string) => {
     if (readOnly) return;
     const node = docRef.current?.nodes.find((n) => n.id === id);
-    editPreRef.current = node ? { id, text: node.text } : null;
+    if (!node || node.type === 'image') return;
+    editPreRef.current = node ? { id, text: node.text ?? '' } : null;
     editHistPushedRef.current = false;
     setEditing(id);
   };
@@ -1989,7 +2177,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     if (!picked.length) return;
     const fresh: NoteItem[] = picked.map((n) => ({
       id: freshId('n').slice(0, 40),
-      text: n.text.trim(),
+      text: (n.text ?? '').trim(),
       kind: n.type === 'card' ? ('goal' as const) : ('idea' as const),
       done: n.type === 'card' && n.done === true,
       createdAt: new Date().toISOString(),
@@ -2105,8 +2293,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       ctx.arcTo(x, y + n.h, x, y, R);
       ctx.arcTo(x, y, x + n.w, y, R);
       ctx.closePath();
-      ctx.fillStyle = EXPORT_COLORS[n.color] ?? EXPORT_COLORS.yellow;
+      ctx.fillStyle = EXPORT_COLORS[n.color ?? 'yellow'] ?? EXPORT_COLORS.yellow;
       ctx.fill();
+      if (n.type === 'image') continue;
 
       ctx.fillStyle = '#e8e9ea';
       const fontSize = n.fontSize ?? 13;
@@ -2119,7 +2308,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       const lines = wrapExportTextPx(n.text || '', maxPx, FONT);
       const lineH = fontSize * 1.4;
       const startY = y + Math.max(fontSize + 2, 14);
-      const textAlign = n.textAlign ?? (document.documentElement.dir === 'rtl' ? 'right' : 'left');
+      const textAlign = (n.type === 'shape' ? n.align ?? n.textAlign : n.textAlign) ?? (document.documentElement.dir === 'rtl' ? 'right' : 'left');
       ctx.textAlign = textAlign;
       const textX = textAlign === 'center' ? (textLeft + textRight) / 2 : textAlign === 'right' ? textRight : textLeft;
       lines.forEach((line, li) => {
@@ -2187,15 +2376,14 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const selected = selNode ? (doc?.nodes.find((n) => n.id === selNode) ?? null) : null;
   const selectedNodeIds = new Set(selNodes);
   const selectedNodes = doc?.nodes.filter((node) => selectedNodeIds.has(node.id)) ?? [];
-  const selectedFontSize = selectedNodes.length && selectedNodes.every((node) => (node.fontSize ?? 13) === (selectedNodes[0].fontSize ?? 13))
+  const selectedFontSize = selectedNodes.length && selectedNodes.every((node) => node.type === 'note' || node.type === 'card' || node.type === 'text') && selectedNodes.every((node) => (node.fontSize ?? 13) === (selectedNodes[0].fontSize ?? 13))
     ? selectedNodes[0].fontSize ?? 13
     : null;
-  const selectedTextAlign = selectedNodes.length && selectedNodes.every((node) =>
-    (node.textAlign ?? (document.documentElement.dir === 'rtl' ? 'right' : 'left')) ===
-    (selectedNodes[0].textAlign ?? (document.documentElement.dir === 'rtl' ? 'right' : 'left'))
-  )
-    ? selectedNodes[0].textAlign ?? (document.documentElement.dir === 'rtl' ? 'right' : 'left')
+  const effectiveAlign = (node: CanvasNode) => (node.type === 'shape' ? node.align ?? node.textAlign : node.textAlign) ?? (document.documentElement.dir === 'rtl' ? 'right' : 'left');
+  const selectedTextAlign = selectedNodes.length && selectedNodes.every((node) => effectiveAlign(node) === effectiveAlign(selectedNodes[0]))
+    ? effectiveAlign(selectedNodes[0])
     : null;
+  const ctxMenuNode = ctxMenu?.nodeId ? doc?.nodes.find((n) => n.id === ctxMenu.nodeId) ?? null : null;
 
   const renderEdges = () => {
     if (!doc) return null;
@@ -2309,7 +2497,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   }
   const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
   const searchResults = normalizedSearch
-    ? (doc?.nodes ?? []).filter((node) => node.text.toLocaleLowerCase().includes(normalizedSearch))
+    ? (doc?.nodes ?? []).filter((node) => (node.text ?? '').toLocaleLowerCase().includes(normalizedSearch))
     : [];
   const activeSearchIndex = searchResults.length && searchIndex >= 0 ? searchIndex % searchResults.length : -1;
   const activeSearchId = activeSearchIndex >= 0 ? searchResults[activeSearchIndex]?.id ?? null : null;
@@ -2632,6 +2820,29 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       {/* Selection toolbar (active while a node is selected) */}
       {selected && !readOnly && (
         <div class="cn-selbar">
+          {selected.type === 'image' ? (
+            <>
+              <label class="cn-sel-label" for="cn-alt-input">{t('canvas.imageAltLabel')}</label>
+              <input
+                id="cn-alt-input"
+                class="cn-edge-label-input"
+                aria-label={t('canvas.imageAltLabel')}
+                maxLength={CANVAS_IMAGE_ALT_MAX}
+                value={altDraft}
+                onPointerDown={(e: any) => e.stopPropagation()}
+                onClick={(e: any) => e.stopPropagation()}
+                onInput={(e: any) => setAltDraft(e.currentTarget.value)}
+                onBlur={commitAlt}
+                onKeyDown={(e: any) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                  else if (e.key === 'Escape') { setAltDraft(selected.alt ?? ''); e.currentTarget.blur(); }
+                }}
+              />
+              <span class="cn-sel-sep" />
+            </>
+          ) : (
+            <>
+          {selected.type !== 'shape' && selected.type !== 'frame' && (
           <select
             class="cn-format-select"
             aria-label={t('canvas.fontSize')}
@@ -2644,6 +2855,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
             {selectedFontSize === null && <option value="mixed" disabled>{t('canvas.formatMixed')}</option>}
             {CANVAS_FONT_SIZES.map((size) => <option key={size} value={size}>{size}px</option>)}
           </select>
+          )}
           <div class="cn-text-align" role="group" aria-label={t('canvas.textAlignment')}>
             {([
               { align: 'left', Icon: TextAlignStart, label: t('canvas.alignLeft') },
@@ -2663,17 +2875,23 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
               </button>
             ))}
           </div>
-          <span class="cn-sel-sep" />
-          {COLORS.map((c) => (
-            <button
-              key={c}
-              class={`cn-dot c-${c} ${selected.color === c ? 'cn-dot-active' : ''}`}
-              title={t('canvas.colorAria', { color: c })}
-              aria-label={t('canvas.colorAria', { color: c })}
-              aria-pressed={selected.color === c}
-              onClick={() => setColor(selected.id, c)}
-            />
-          ))}
+          {selected.type !== 'text' && (
+            <>
+              <span class="cn-sel-sep" />
+              {COLORS.map((c) => (
+                <button
+                  key={c}
+                  class={`cn-dot c-${c} ${selected.color === c ? 'cn-dot-active' : ''}`}
+                  title={t('canvas.colorAria', { color: c })}
+                  aria-label={t('canvas.colorAria', { color: c })}
+                  aria-pressed={selected.color === c}
+                  onClick={() => setColor(selected.id, c)}
+                />
+              ))}
+            </>
+          )}
+            </>
+          )}
           {doc?.sections?.length ? (
             <select
               class="cn-section-select"
@@ -2706,15 +2924,17 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
           <button class="cn-tb-btn" title={t('canvas.copy')} aria-label={t('canvas.copyAria')} onClick={copySelected}>
             <Copy width={14} height={14} />
           </button>
-          <button
-            class="cn-tb-btn"
-            title={t('canvas.pushToNotes')}
-            aria-label={t('canvas.pushToNotesAria')}
-            disabled={pushingNotes}
-            onClick={pushSelectionToNotes}
-          >
-            <ClipboardList width={14} height={14} />
-          </button>
+          {selected.type !== 'image' && (
+            <button
+              class="cn-tb-btn"
+              title={t('canvas.pushToNotes')}
+              aria-label={t('canvas.pushToNotesAria')}
+              disabled={pushingNotes}
+              onClick={pushSelectionToNotes}
+            >
+              <ClipboardList width={14} height={14} />
+            </button>
+          )}
           <button class="cn-tb-btn" title={t('canvas.deleteSelected')} aria-label={t('canvas.deleteSelectedAria')} onClick={removeSelected}>
             <Trash2 width={14} height={14} />
           </button>
@@ -2764,6 +2984,27 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addCard')} onClick={() => addNode('card')}>
               <CheckSquare width={15} height={15} /> {t('canvas.addCard')} <span class="dim">C</span>
             </button>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addText')} onClick={() => addNode('text')}>
+              <Type width={15} height={15} /> {t('canvas.addText')}
+            </button>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.shapeRect')} onClick={() => addNode('shape', undefined, 'rect')}>
+              <Square width={15} height={15} /> {t('canvas.shapeRect')}
+            </button>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.shapeEllipse')} onClick={() => addNode('shape', undefined, 'ellipse')}>
+              <Circle width={15} height={15} /> {t('canvas.shapeEllipse')}
+            </button>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.shapeDiamond')} onClick={() => addNode('shape', undefined, 'diamond')}>
+              <Diamond width={15} height={15} /> {t('canvas.shapeDiamond')}
+            </button>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.shapeTriangle')} onClick={() => addNode('shape', undefined, 'triangle')}>
+              <Triangle width={15} height={15} /> {t('canvas.shapeTriangle')}
+            </button>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addFrame')} onClick={() => addNode('frame')}>
+              <Frame width={15} height={15} /> {t('canvas.addFrame')}
+            </button>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.imagePickAria')} disabled={imageReadBusy} onClick={pickImage}>
+              <ImageIcon width={15} height={15} /> {t('canvas.addImage')}
+            </button>
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addArrow')} onClick={() => { if (selNode) beginConnect(selNode); setMenuOpen(false); requestAnimationFrame(() => addFabRef.current?.focus()); }}>
               <Link2 width={15} height={15} /> {t('canvas.addArrow')} <span class="dim">L</span>
             </button>
@@ -2784,6 +3025,14 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
           >
             <Plus width={18} height={18} />
           </button>
+          <input
+            ref={imageInputRef}
+            type="file"
+            class="cn-image-input"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            aria-label={t('canvas.imagePickAria')}
+            onChange={onImagePicked}
+          />
         </div>
       )}
 
@@ -2803,7 +3052,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
         >
           {ctxMenu.nodeId ? (
             <>
-              {!readOnly && (
+              {!readOnly && ctxMenuNode?.type !== 'image' && (
                 <button class="cn-ctx-item" role="menuitem" onClick={() => { startEdit(ctxMenu.nodeId!); closeCtxMenu(); }}>
                   <Pencil width={14} height={14} /> {t('canvas.ctxEdit')}
                 </button>
@@ -2826,12 +3075,16 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                     <SendToBack width={14} height={14} /> {t('canvas.sendToBack')}
                   </button>
                   <span class="cn-ctx-sep" />
-                  <span class="cn-ctx-label">{t('canvas.ctxColor')}</span>
-                  <span class="cn-ctx-colors">
-                    {COLORS.map((c) => (
-                      <button key={c} type="button" class={`cn-dot c-${c} ${doc?.nodes.find((n) => n.id === ctxMenu.nodeId)?.color === c ? 'cn-dot-active' : ''}`} aria-label={t('canvas.colorAria', { color: c })} onClick={() => { setColor(ctxMenu.nodeId!, c); closeCtxMenu(true); }} />
-                    ))}
-                  </span>
+                  {ctxMenuNode?.type !== 'image' && ctxMenuNode?.type !== 'text' && (
+                    <>
+                      <span class="cn-ctx-label">{t('canvas.ctxColor')}</span>
+                      <span class="cn-ctx-colors">
+                        {COLORS.map((c) => (
+                          <button key={c} type="button" class={`cn-dot c-${c} ${doc?.nodes.find((n) => n.id === ctxMenu.nodeId)?.color === c ? 'cn-dot-active' : ''}`} aria-label={t('canvas.colorAria', { color: c })} onClick={() => { setColor(ctxMenu.nodeId!, c); closeCtxMenu(true); }} />
+                        ))}
+                      </span>
+                    </>
+                  )}
                   {doc?.sections?.length ? (
                     <>
                       <span class="cn-ctx-label">{t('canvas.ctxSection')}</span>
@@ -2868,6 +3121,16 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
               {!readOnly && (
                 <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('card'); closeCtxMenu(); }}>
                   <CheckSquare width={14} height={14} /> {t('canvas.addCard')} <span class="dim">C</span>
+                </button>
+              )}
+              {!readOnly && (
+                <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('text'); closeCtxMenu(); }}>
+                  <Type width={14} height={14} /> {t('canvas.addText')}
+                </button>
+              )}
+              {!readOnly && (
+                <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.imagePickAria')} disabled={imageReadBusy} onClick={() => { closeCtxMenu(); pickImage(); }}>
+                  <ImageIcon width={14} height={14} /> {t('canvas.addImage')}
                 </button>
               )}
               {!readOnly && copyRef.current?.nodes.length ? (
@@ -2917,13 +3180,13 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                 tabIndex={0}
                 role="group"
                 aria-label={t('canvas.nodeAria', {
-                  type: n.type === 'card' ? t('canvas.nodeTypeCard') : t('canvas.nodeTypeNote'),
-                  text: n.text || t('canvas.nodeActivateAria'),
+                  type: n.type === 'card' ? t('canvas.nodeTypeCard') : n.type === 'shape' ? t('canvas.nodeTypeShape') : n.type === 'frame' ? t('canvas.nodeTypeFrame') : n.type === 'text' ? t('canvas.nodeTypeText') : n.type === 'image' ? t('canvas.nodeTypeImage') : t('canvas.nodeTypeNote'),
+                  text: n.type === 'image' ? n.alt || t('canvas.nodeActivateAria') : n.text || t('canvas.nodeActivateAria'),
                   done: n.type === 'card' && n.done ? t('canvas.nodeDone') : '',
                 })}
-                class={`cn-node ${n.type} c-${n.color} ${isSel ? 'cn-selected' : ''} ${searchMatchIds.has(n.id) ? 'cn-search-match' : ''} ${activeSearchId === n.id ? 'cn-search-current' : ''} ${connectFrom === n.id ? 'cn-connect-src' : ''} ${connectFrom && connectFrom !== n.id ? 'cn-connectable' : ''}`}
+                class={`cn-node ${n.type} ${n.type === 'image' ? '' : `c-${n.color ?? 'yellow'}`} ${n.type === 'shape' && n.shape && n.shape !== 'rect' ? `cn-shape-kind cn-shape-${n.shape}` : ''} ${isSel ? 'cn-selected' : ''} ${searchMatchIds.has(n.id) ? 'cn-search-match' : ''} ${activeSearchId === n.id ? 'cn-search-current' : ''} ${connectFrom === n.id ? 'cn-connect-src' : ''} ${connectFrom && connectFrom !== n.id ? 'cn-connectable' : ''}`}
                 data-id={n.id}
-                style={`left: ${n.x}px; top: ${n.y}px; width: ${n.w}px; height: ${n.h}px; font-size: ${n.fontSize ?? 13}px; text-align: ${n.textAlign ?? 'start'};`}
+                style={`left: ${n.x}px; top: ${n.y}px; width: ${n.w}px; height: ${n.h}px; font-size: ${n.type === 'text' ? n.fontSize ?? 18 : n.fontSize ?? 13}px; text-align: ${n.type === 'shape' ? n.align ?? n.textAlign ?? 'start' : n.textAlign ?? 'start'};`}
                 onKeyDown={(e) => onNodeKeyDown(e, n)}
               >
                 {n.type === 'card' && !isEditing && (
@@ -2943,13 +3206,18 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                     {n.done ? '✓' : ''}
                   </button>
                 )}
-                {isEditing ? (
+                {n.type === 'shape' && n.shape && n.shape !== 'rect' && (
+                  <div class={`cn-shape-body cn-shape-${n.shape}`} aria-hidden="true" />
+                )}
+                {n.type === 'image' ? (
+                  <img class="cn-image" src={n.src} alt={n.alt ?? ''} draggable={false} />
+                ) : isEditing ? (
                   <textarea
                     class="cn-editor"
                     data-id={n.id}
                     ref={editorRef}
-                    value={n.text}
-                    placeholder={n.type === 'card' ? t('canvas.cardPlaceholder') : t('canvas.notePlaceholder')}
+                    value={n.text ?? ''}
+                    placeholder={n.type === 'card' ? t('canvas.cardPlaceholder') : n.type === 'frame' ? t('canvas.frameTitlePlaceholder') : t('canvas.notePlaceholder')}
                     onInput={(e: any) => onEditorInput(n.id, e)}
                     onBlur={commitEdit}
                     onKeyDown={onEditorKey}
@@ -2959,7 +3227,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                 ) : (
                   <div class="cn-text">{n.text || <span class="cn-placeholder">{t('canvas.placeholderClickToEdit')}</span>}</div>
                 )}
-                {!isEditing && !readOnly && (
+                {!isEditing && !readOnly && n.type !== 'image' && n.type !== 'text' && (
                   <div class="cn-node-colors">
                     {COLORS.map((c) => (
                       <button
@@ -3078,7 +3346,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                   y={node.y * minimapScale + minimapOffset.y}
                   width={Math.max(node.w * minimapScale, 2.5)}
                   height={Math.max(node.h * minimapScale, 2.5)}
-                  class={`cn-minimap-node c-${node.color}`}
+                  class={node.type === 'image' ? 'cn-minimap-node cn-minimap-image' : `cn-minimap-node c-${node.color ?? 'yellow'}`}
                 />
               ))}
               {canvasSize.width > 0 && canvasSize.height > 0 && (

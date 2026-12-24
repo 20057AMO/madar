@@ -929,45 +929,66 @@ export const deleteReviewComment = (slug: string, threadId: string, commentId: s
   );
 
 // ── Project canvas (visual planning) ────────────────────────────────────
-export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame';
-export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond';
+export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame' | 'text' | 'image';
+export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond' | 'triangle';
 export type CanvasColor = 'yellow' | 'blue' | 'red' | 'green';
 export type CanvasTextAlign = 'left' | 'center' | 'right';
 
 export interface CanvasNodeBase {
   id: string;
-  text: string;
   x: number;
   y: number;
   w: number;
   h: number;
-  color: CanvasColor;
   section?: string;
   parent?: string;
 }
-export interface CanvasStandardNode extends CanvasNodeBase {
+export interface CanvasContentNodeBase extends CanvasNodeBase {
+  text: string;
+  color: CanvasColor;
+}
+export interface CanvasStandardNode extends CanvasContentNodeBase {
   type: 'note' | 'card';
   done?: boolean;
   fontSize?: number;
   textAlign?: CanvasTextAlign;
 }
-export interface CanvasShapeNode extends CanvasNodeBase {
+export interface CanvasShapeNode extends CanvasContentNodeBase {
   type: 'shape';
   shape: CanvasShapeKind;
   align?: CanvasTextAlign;
 }
-export interface CanvasFrameNode extends CanvasNodeBase {
+export interface CanvasFrameNode extends CanvasContentNodeBase {
   type: 'frame';
 }
-export type CanvasBackendNode = CanvasStandardNode | CanvasShapeNode | CanvasFrameNode;
+export interface CanvasTextNode extends CanvasContentNodeBase {
+  type: 'text';
+  fontSize?: number;
+  textAlign?: CanvasTextAlign;
+}
+export interface CanvasImageNode extends CanvasNodeBase {
+  type: 'image';
+  src: string;
+  alt?: string;
+}
+export type CanvasBackendNode =
+  | CanvasStandardNode
+  | CanvasShapeNode
+  | CanvasFrameNode
+  | CanvasTextNode
+  | CanvasImageNode;
 
 export interface CanvasNode extends CanvasNodeBase {
   type: CanvasNodeType;
+  text?: string;
+  color?: CanvasColor;
   done?: boolean;
   fontSize?: number;
   textAlign?: CanvasTextAlign;
   shape?: CanvasShapeKind;
   align?: CanvasTextAlign;
+  src?: string;
+  alt?: string;
 }
 export interface CanvasEdge {
   id: string;
@@ -996,6 +1017,10 @@ export const CANVAS_MAX_OPS = 40;
 export const CANVAS_MAX_FRAMES = 24;
 export const CANVAS_EDGE_LABEL_MAX = 80;
 export const CANVAS_FRAME_DEPTH_MAX = 4;
+export const CANVAS_IMAGE_MAX_BYTES = 1048576;
+export const CANVAS_IMAGE_MAX_DATA_URL_LEN = 1400000;
+export const CANVAS_MAX_IMAGES = 6;
+export const CANVAS_IMAGE_ALT_MAX = 120;
 
 export interface CanvasNodePatch {
   text?: string;
@@ -1009,6 +1034,7 @@ export interface CanvasNodePatch {
   fontSize?: number;
   textAlign?: CanvasTextAlign;
   align?: CanvasTextAlign;
+  alt?: string;
   parent?: string | null;
 }
 

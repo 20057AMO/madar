@@ -4414,6 +4414,51 @@ iframe[data-kbd-focus] {
 .cn-node.c-red { background: #42232a; border-color: #7a3640; }
 .cn-node.c-green { background: #1c3329; border-color: #2f5c41; }
 
+.cn-node.text { background: transparent; }
+.cn-node.text:not(.cn-selected) { border-color: transparent; }
+.cn-node.text:hover { box-shadow: none; }
+.cn-node.text.cn-selected:hover { box-shadow: 0 0 0 1.5px rgba(125, 211, 252, 0.5), 0 0 22px rgba(125, 211, 252, 0.22), 0 6px 20px rgba(0, 0, 0, 0.45); }
+.cn-node.frame {
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
+  border-style: dashed;
+}
+.cn-node.image {
+  padding: 0;
+  background: var(--panel);
+  border-color: var(--border-2);
+  overflow: hidden;
+}
+.cn-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+  pointer-events: none;
+  user-select: none;
+}
+.cn-image-input { display: none; }
+.cn-shape-body {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.cn-node.cn-shape-kind { background: transparent; }
+.cn-node.cn-shape-kind:not(.cn-selected) { border-color: transparent; }
+.cn-node.cn-shape-kind:hover { box-shadow: none; }
+.cn-node.cn-shape-kind.cn-selected:hover { box-shadow: 0 0 0 1.5px rgba(125, 211, 252, 0.5), 0 0 22px rgba(125, 211, 252, 0.22), 0 6px 20px rgba(0, 0, 0, 0.45); }
+.cn-node.c-yellow .cn-shape-body { background: #3a3122; }
+.cn-node.c-blue .cn-shape-body { background: #1f2b44; }
+.cn-node.c-red .cn-shape-body { background: #42232a; }
+.cn-node.c-green .cn-shape-body { background: #1c3329; }
+.cn-shape-body.cn-shape-ellipse { border-radius: 50%; }
+.cn-shape-body.cn-shape-diamond { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.cn-shape-body.cn-shape-triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.cn-node.cn-shape-kind .cn-text { position: relative; }
+.cn-shape-diamond .cn-text { padding-top: 24%; padding-inline: 16%; }
+.cn-shape-triangle .cn-text { padding-top: 32%; padding-inline: 20%; }
+.cn-minimap-node.cn-minimap-image { fill: var(--text-3); stroke: var(--border-2); }
+
 .cn-text {
   flex: 1;
   white-space: pre-wrap;
