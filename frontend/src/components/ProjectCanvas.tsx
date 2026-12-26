@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   Plus,
   StickyNote,
@@ -59,6 +59,7 @@ import {
 } from '../api';
 import type { CanvasNode, CanvasColor, ProjectCanvas, CanvasNodeType, CanvasEdge, CanvasSection, NoteItem, CanvasOp, CanvasShapeKind } from '../api';
 import { useI18n } from '../i18n';
+import { fmtBytes } from '../lib/size';
 import { ConfirmModal } from './ConfirmModal';
 import { useCanvasCursors, peerColor } from '../useCanvasCursors';
 
@@ -535,8 +536,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const viewSaveTimer = useRef<number | null>(null);
   const histRef = useRef<string[]>([]);
   const redoRef = useRef<string[]>([]);
-  /** Pre-edit snapshot so Escape cancels instead of committing. */
   const editPreRef = useRef<{ id: string; text: string } | null>(null);
+  const justAddedRef = useRef<string | null>(null);
+  const placeholderClickAtRef = useRef(0);
   /** Typing streams without history spam: one snapshot on the first keystroke. */
   const editHistPushedRef = useRef(false);
   /** Last arrow-nudge timestamp — a burst of nudges collapses into one undo step. */
@@ -757,7 +759,13 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     if (!d || !dirtyRef.current) return;
     dirtyRef.current = false;
     setSaveState('saving');
-    if (!liveOpsRef.current) {
+    const baseDoc = baseDocRef.current ? (JSON.parse(baseDocRef.current) as ProjectCanvas) : null;
+    const shapeChanged = !!baseDoc && baseDoc.nodes.some((n) => {
+      const cur = d.nodes.find((m) => m.id === n.id);
+      return cur && cur.shape !== n.shape;
+    });
+    if (!liveOpsRef.current || shapeChanged) {
+      opsQueueRef.current = [];
       // Legacy whole-document path (also the first-save snapshot upload).
       saveProjectCanvas(slugRef.current, d)
         .then((saved) => {
@@ -1047,9 +1055,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     const cy = atWorld ? atWorld.y : r ? (r.height / 2 - viewRef.current.y) / viewRef.current.z : 60;
     // Cascade successive adds in a visible fan (large steps relative to the
     // 220×100 node) so rapid FAB/N/C creates never stack at the exact center.
-    const seq = addSeqRef.current++;
-    const offX = (seq % 4) * 90;
-    const offY = Math.floor(seq / 4) * 90;
+    const seq = atWorld ? 0 : addSeqRef.current++;
+    const offX = atWorld ? 0 : (seq % 4) * 90;
+    const offY = atWorld ? 0 : Math.floor(seq / 4) * 90;
     const id = freshId('n');
     const dims = type === 'text' ? { w: 260, h: 60 } : type === 'shape' ? { w: 160, h: 120 } : type === 'frame' ? { w: 420, h: 280 } : { w: 220, h: type === 'card' ? 120 : 100 };
     const base: CanvasNode = {
@@ -1073,13 +1081,20 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     mutate((d) => ({ ...d, nodes: [...d.nodes, node] }));
     setSelNodes([id]);
     setSelEdge(null);
-    setEditing(id); // type straight into the new node
+    editPreRef.current = { id, text: '' };
+    editHistPushedRef.current = false;
+    justAddedRef.current = id;
+    setEditing(id);
     setMenuOpen(false);
     if (type === 'shape') {
       const shapeKey = node.shape === 'ellipse' ? 'canvas.shapeEllipse' : node.shape === 'diamond' ? 'canvas.shapeDiamond' : node.shape === 'triangle' ? 'canvas.shapeTriangle' : 'canvas.shapeRect';
       setNotice(t('canvas.statusShapeAdded', { shape: t(shapeKey) }));
     } else if (type === 'frame') setNotice(t('canvas.statusFrameAdded'));
     else if (type === 'text') setNotice(t('canvas.statusTextAdded'));
+  };
+
+  const focusAltInput = () => {
+    requestAnimationFrame(() => document.getElementById('cn-alt-input')?.focus());
   };
 
   const createImageNode = (src: string, naturalW: number, naturalH: number) => {
@@ -1105,6 +1120,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     mutate((prev) => ({ ...prev, nodes: [...prev.nodes, node] }));
     setSelNodes([id]);
     setSelEdge(null);
+    focusAltInput();
     setNotice(t('canvas.statusImageAdded'));
   };
 
@@ -1115,7 +1131,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     if (!file) return;
     const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
     if (!allowed.includes(file.type)) { setNotice(t('canvas.noticeImageType')); return; }
-    if (file.size > CANVAS_IMAGE_MAX_BYTES) { setNotice(t('canvas.noticeImageTooLarge', { max: CANVAS_IMAGE_MAX_BYTES })); return; }
+    if (file.size > CANVAS_IMAGE_MAX_BYTES) { setNotice(t('canvas.noticeImageTooLarge', { max: fmtBytes(CANVAS_IMAGE_MAX_BYTES) })); return; }
     const d = docRef.current;
     if (d && d.nodes.filter((n) => n.type === 'image').length >= CANVAS_MAX_IMAGES) {
       setNotice(t('canvas.noticeImageCap', { max: CANVAS_MAX_IMAGES }));
@@ -1128,7 +1144,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       if (!dataUrl || dataUrl.length > CANVAS_IMAGE_MAX_DATA_URL_LEN) {
         setImageReadBusy(false);
-        setNotice(t('canvas.noticeImageTooLarge', { max: CANVAS_IMAGE_MAX_BYTES }));
+        setNotice(t('canvas.noticeImageTooLarge', { max: fmtBytes(CANVAS_IMAGE_MAX_BYTES) }));
         return;
       }
       const probe = new Image();
@@ -1258,6 +1274,38 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
+
+  useLayoutEffect(() => {
+    if (!ctxMenu) return;
+    const el = ctxMenuRef.current;
+    if (!el) return;
+    const margin = 8;
+    // Constrain to the real viewport before measuring: the menu's content can
+    // be taller than the screen (node menu + shape-kind group), so cap it to
+    // the available space first, then measure the clamped box and keep every
+    // item on-screen wherever the menu was opened.
+    const availH = window.innerHeight - margin * 2;
+    const availW = window.innerWidth - margin * 2;
+    el.style.maxHeight = `${availH}px`;
+    el.style.maxWidth = `${availW}px`;
+    const { width, height } = el.getBoundingClientRect();
+    // Prefer opening below/right of the cursor; flip when there is no room,
+    // then clamp so the box is always fully inside the viewport.
+    let left = ctxMenu.x;
+    let top = ctxMenu.y;
+    if (left + width > window.innerWidth - margin) {
+      const flipped = ctxMenu.x - width;
+      left = flipped >= margin ? flipped : window.innerWidth - margin - width;
+    }
+    if (top + height > window.innerHeight - margin) {
+      const flipped = ctxMenu.y - height;
+      top = flipped >= margin ? flipped : window.innerHeight - margin - height;
+    }
+    left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+    top = Math.max(margin, Math.min(top, window.innerHeight - height - margin));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }, [ctxMenu]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -1699,7 +1747,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
         setSelNodes([]);
         setSelEdge(null);
         setMenuOpen(false);
-        if (editing) setEditing(null);
+        if (editing) commitEdit();
         return;
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && (selNodes.length || selEdge)) {
@@ -1765,7 +1813,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     // Commit the open text editor on any pointer-down outside the node being
     // edited — clicking another node, the background or a section must close it.
     if (editing && nodeEl?.getAttribute('data-id') !== editing) {
-      setEditing(null);
+      commitEdit();
     }
 
     // Cache the container rect ONCE per gesture. Re-reading it on every
@@ -2118,23 +2166,36 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     if (!node || node.type === 'image') return;
     editPreRef.current = node ? { id, text: node.text ?? '' } : null;
     editHistPushedRef.current = false;
+    if (justAddedRef.current !== id) justAddedRef.current = null;
     setEditing(id);
   };
   const commitEdit = () => {
-    editPreRef.current = null;
-    setEditing(null);
-  };
-  /** Escape while editing = cancel: restore the pre-edit text, no save diff. */
-  const cancelEdit = () => {
     const pre = editPreRef.current;
-    if (pre && docRef.current) {
-      const node = docRef.current.nodes.find((n) => n.id === pre.id);
-      if (node && node.text !== pre.text) {
-        mutate((d) => ({ ...d, nodes: d.nodes.map((n) => (n.id === pre.id ? { ...n, text: pre.text } : n)) }), false);
-      }
-    }
     editPreRef.current = null;
     setEditing(null);
+    if (!pre || !docRef.current) return;
+    const node = docRef.current.nodes.find((n) => n.id === pre.id);
+    if (!node) {
+      if (justAddedRef.current === pre.id) justAddedRef.current = null;
+      return;
+    }
+    const wasJustAdded = justAddedRef.current === node.id;
+    justAddedRef.current = null;
+    if (wasJustAdded && !(node.text ?? '').trim()) {
+      removeNode(node.id);
+      return;
+    }
+    if (node.type === 'frame' || node.type === 'image') return;
+    const text = node.text ?? '';
+    if (!text) return;
+    const fontSize = node.type === 'text' ? (node.fontSize ?? 18) : (node.fontSize ?? 13);
+    const narrow = node.type === 'shape' && (node.shape === 'diamond' || node.shape === 'triangle');
+    const innerW = Math.max(40, node.w - 22) * (narrow ? 0.6 : 1);
+    const charsPerLine = Math.max(8, Math.floor(innerW / (fontSize * 0.6)));
+    let lines = 0;
+    for (const para of text.split('\n')) lines += Math.max(1, Math.ceil(para.length / charsPerLine));
+    const needed = Math.min(900, Math.ceil(lines * fontSize * 1.4) + 24);
+    if (needed > node.h) patchNode(node.id, { h: needed }, false);
   };
   const onEditorInput = (id: string, e: any) => {
     // One history snapshot per editing session (on the first keystroke),
@@ -2153,7 +2214,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      cancelEdit();
+      (e.currentTarget as HTMLTextAreaElement).blur();
     }
   };
   const onNodeKeyDown = (e: any, node: CanvasNode) => {
@@ -2350,10 +2411,20 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     const node = target.closest?.('.cn-node') as HTMLElement | null;
     if (node) {
       const id = node.dataset.id;
-      if (id) startEdit(id);
+      if (id) {
+        const found = docRef.current?.nodes.find((n) => n.id === id);
+        if (found?.type === 'image') {
+          setSelNodes([id]);
+          setSelEdge(null);
+          focusAltInput();
+        } else {
+          startEdit(id);
+        }
+      }
       return;
     }
     if (target.closest?.('.cn-edge') || eventTarget.closest?.('.cn-edge')) return;
+    if (Date.now() - placeholderClickAtRef.current < 500) return;
     addNode('note', worldFromClient(e.clientX, e.clientY));
   };
 
@@ -2987,6 +3058,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addText')} onClick={() => addNode('text')}>
               <Type width={15} height={15} /> {t('canvas.addText')}
             </button>
+            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.imagePickAria')} disabled={imageReadBusy} onClick={pickImage}>
+              <ImageIcon width={15} height={15} /> {t('canvas.addImage')}
+            </button>
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.shapeRect')} onClick={() => addNode('shape', undefined, 'rect')}>
               <Square width={15} height={15} /> {t('canvas.shapeRect')}
             </button>
@@ -3001,9 +3075,6 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
             </button>
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addFrame')} onClick={() => addNode('frame')}>
               <Frame width={15} height={15} /> {t('canvas.addFrame')}
-            </button>
-            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.imagePickAria')} disabled={imageReadBusy} onClick={pickImage}>
-              <ImageIcon width={15} height={15} /> {t('canvas.addImage')}
             </button>
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addArrow')} onClick={() => { if (selNode) beginConnect(selNode); setMenuOpen(false); requestAnimationFrame(() => addFabRef.current?.focus()); }}>
               <Link2 width={15} height={15} /> {t('canvas.addArrow')} <span class="dim">L</span>
@@ -3043,7 +3114,6 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
           class="cn-ctx"
           role="menu"
           aria-label={t('canvas.ctxMenuAria')}
-          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 230), top: Math.min(ctxMenu.y, window.innerHeight - 320) }}
           onContextMenu={(e: any) => {
             e.preventDefault();
             e.stopPropagation();
@@ -3085,6 +3155,24 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                       </span>
                     </>
                   )}
+                  {ctxMenuNode?.type === 'shape' && (
+                    <>
+                      <span class="cn-ctx-sep" />
+                      <span class="cn-ctx-label">{t('canvas.addShape')}</span>
+                      <button class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === 'rect' ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: 'rect' }); closeCtxMenu(true); }}>
+                        <Square width={14} height={14} /> {t('canvas.shapeRect')}
+                      </button>
+                      <button class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === 'ellipse' ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: 'ellipse' }); closeCtxMenu(true); }}>
+                        <Circle width={14} height={14} /> {t('canvas.shapeEllipse')}
+                      </button>
+                      <button class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === 'diamond' ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: 'diamond' }); closeCtxMenu(true); }}>
+                        <Diamond width={14} height={14} /> {t('canvas.shapeDiamond')}
+                      </button>
+                      <button class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === 'triangle' ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: 'triangle' }); closeCtxMenu(true); }}>
+                        <Triangle width={14} height={14} /> {t('canvas.shapeTriangle')}
+                      </button>
+                    </>
+                  )}
                   {doc?.sections?.length ? (
                     <>
                       <span class="cn-ctx-label">{t('canvas.ctxSection')}</span>
@@ -3114,23 +3202,48 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
           ) : (
             <>
               {!readOnly && (
-                <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('note'); closeCtxMenu(); }}>
+                <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('note', worldFromClient(ctxMenu.x, ctxMenu.y)); closeCtxMenu(); }}>
                   <StickyNote width={14} height={14} /> {t('canvas.addNote')} <span class="dim">N</span>
                 </button>
               )}
               {!readOnly && (
-                <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('card'); closeCtxMenu(); }}>
+                <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('card', worldFromClient(ctxMenu.x, ctxMenu.y)); closeCtxMenu(); }}>
                   <CheckSquare width={14} height={14} /> {t('canvas.addCard')} <span class="dim">C</span>
                 </button>
               )}
               {!readOnly && (
-                <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('text'); closeCtxMenu(); }}>
+                <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('text', worldFromClient(ctxMenu.x, ctxMenu.y)); closeCtxMenu(); }}>
                   <Type width={14} height={14} /> {t('canvas.addText')}
                 </button>
               )}
               {!readOnly && (
                 <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.imagePickAria')} disabled={imageReadBusy} onClick={() => { closeCtxMenu(); pickImage(); }}>
                   <ImageIcon width={14} height={14} /> {t('canvas.addImage')}
+                </button>
+              )}
+              {!readOnly && (
+                <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.shapeRect')} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), 'rect'); closeCtxMenu(); }}>
+                  <Square width={14} height={14} /> {t('canvas.shapeRect')}
+                </button>
+              )}
+              {!readOnly && (
+                <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.shapeEllipse')} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), 'ellipse'); closeCtxMenu(); }}>
+                  <Circle width={14} height={14} /> {t('canvas.shapeEllipse')}
+                </button>
+              )}
+              {!readOnly && (
+                <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.shapeDiamond')} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), 'diamond'); closeCtxMenu(); }}>
+                  <Diamond width={14} height={14} /> {t('canvas.shapeDiamond')}
+                </button>
+              )}
+              {!readOnly && (
+                <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.shapeTriangle')} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), 'triangle'); closeCtxMenu(); }}>
+                  <Triangle width={14} height={14} /> {t('canvas.shapeTriangle')}
+                </button>
+              )}
+              {!readOnly && (
+                <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('frame', worldFromClient(ctxMenu.x, ctxMenu.y)); closeCtxMenu(); }}>
+                  <Frame width={14} height={14} /> {t('canvas.addFrame')}
                 </button>
               )}
               {!readOnly && copyRef.current?.nodes.length ? (
@@ -3212,18 +3325,21 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                 {n.type === 'image' ? (
                   <img class="cn-image" src={n.src} alt={n.alt ?? ''} draggable={false} />
                 ) : isEditing ? (
-                  <textarea
-                    class="cn-editor"
-                    data-id={n.id}
-                    ref={editorRef}
-                    value={n.text ?? ''}
-                    placeholder={n.type === 'card' ? t('canvas.cardPlaceholder') : n.type === 'frame' ? t('canvas.frameTitlePlaceholder') : t('canvas.notePlaceholder')}
-                    onInput={(e: any) => onEditorInput(n.id, e)}
-                    onBlur={commitEdit}
-                    onKeyDown={onEditorKey}
-                    onClick={(e: any) => e.stopPropagation()}
-                    onPointerDown={(e: any) => e.stopPropagation()}
-                  />
+                  <>
+                    <textarea
+                      class="cn-editor"
+                      data-id={n.id}
+                      ref={editorRef}
+                      value={n.text ?? ''}
+                      placeholder={n.type === 'card' ? t('canvas.cardPlaceholder') : n.type === 'frame' ? t('canvas.frameTitlePlaceholder') : t('canvas.notePlaceholder')}
+                      onInput={(e: any) => onEditorInput(n.id, e)}
+                      onBlur={commitEdit}
+                      onKeyDown={onEditorKey}
+                      onClick={(e: any) => e.stopPropagation()}
+                      onPointerDown={(e: any) => e.stopPropagation()}
+                    />
+                    <div class="cn-editor-hint" aria-hidden="true">{t('canvas.editorHint')}</div>
+                  </>
                 ) : (
                   <div class="cn-text">{n.text || <span class="cn-placeholder">{t('canvas.placeholderClickToEdit')}</span>}</div>
                 )}
@@ -3368,7 +3484,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
             role="button"
             tabIndex={0}
             aria-label={t('canvas.addAria')}
-            onClick={() => setMenuOpen(true)}
+            onClick={(e: any) => { if (e.detail > 1) return; if (readOnly) return; placeholderClickAtRef.current = Date.now(); addNode('note', worldFromClient(e.clientX, e.clientY)); }}
             onKeyDown={(e: KeyboardEvent) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();

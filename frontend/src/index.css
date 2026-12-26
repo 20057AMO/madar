@@ -3545,6 +3545,8 @@ iframe[data-kbd-focus] {
   z-index: 200;
   min-width: 205px;
   max-width: 230px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -4176,7 +4178,8 @@ iframe[data-kbd-focus] {
   padding: 0;
 }
 .cn-dot:hover { opacity: 1; transform: scale(1.12); }
-.cn-dot.s { width: 11px; height: 11px; }
+.cn-dot.s { width: 11px; height: 11px; position: relative; }
+.cn-dot.s::after { content: ''; position: absolute; inset: -6px; }
 .cn-dot-active { opacity: 1; border-color: #fff; }
 .cn-dot.c-yellow { background: #fbbf24; }
 .cn-dot.c-blue { background: #3b82f6; }
@@ -4395,6 +4398,7 @@ iframe[data-kbd-focus] {
   z-index: 5;
   touch-action: none;
 }
+.cn-resize-handle::after { content: ''; position: absolute; inset: -6px; }
 .cn-resize-handle::before {
   content: '';
   position: absolute;
@@ -4418,6 +4422,7 @@ iframe[data-kbd-focus] {
 .cn-node.text:not(.cn-selected) { border-color: transparent; }
 .cn-node.text:hover { box-shadow: none; }
 .cn-node.text.cn-selected:hover { box-shadow: 0 0 0 1.5px rgba(125, 211, 252, 0.5), 0 0 22px rgba(125, 211, 252, 0.22), 0 6px 20px rgba(0, 0, 0, 0.45); }
+.cn-node.text:not(.cn-selected):hover { border-style: dashed; border-color: var(--text-3); }
 .cn-node.frame {
   background: color-mix(in srgb, var(--panel) 62%, transparent);
   border-style: dashed;
@@ -4447,6 +4452,7 @@ iframe[data-kbd-focus] {
 .cn-node.cn-shape-kind:not(.cn-selected) { border-color: transparent; }
 .cn-node.cn-shape-kind:hover { box-shadow: none; }
 .cn-node.cn-shape-kind.cn-selected:hover { box-shadow: 0 0 0 1.5px rgba(125, 211, 252, 0.5), 0 0 22px rgba(125, 211, 252, 0.22), 0 6px 20px rgba(0, 0, 0, 0.45); }
+.cn-node.cn-shape-kind:not(.cn-selected):hover { border-style: dashed; border-color: var(--text-3); }
 .cn-node.c-yellow .cn-shape-body { background: #3a3122; }
 .cn-node.c-blue .cn-shape-body { background: #1f2b44; }
 .cn-node.c-red .cn-shape-body { background: #42232a; }
@@ -4521,7 +4527,7 @@ iframe[data-kbd-focus] {
   color: var(--text);
   border: 1px solid #7dd3fc;
   border-radius: 6px;
-  padding: 7px 9px;
+  padding: 7px 9px 28px;
   font: inherit;
   text-align: inherit;
   line-height: 1.4;
@@ -4539,6 +4545,22 @@ iframe[data-kbd-focus] {
   outline-offset: 2px;
   box-shadow: 0 0 0 5px rgba(125, 211, 252, 0.25);
 }
+.cn-node.frame .cn-editor { bottom: auto; height: auto; }
+.cn-editor-hint {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  z-index: 3;
+  pointer-events: none;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cn-node.frame .cn-editor-hint { bottom: auto; top: 52px; }
 
 .cn-empty {
   position: absolute;

@@ -82,6 +82,36 @@ async function pickFromAddMenu(page: CanvasPage, itemName: string) {
   await page.getByRole('menuitem', { name: itemName }).click();
 }
 
+/**
+ * Same as pickFromAddMenu but opens the menu via the unambiguous FAB id:
+ * on an EMPTY board `.cn-empty[role=button]` carries the same
+ * "Add to canvas" accessible name as `#cn-add-fab`, so a role query is
+ * strict-mode ambiguous there (the known Add → Text flake).
+ */
+async function pickFromAddMenuByFabId(page: CanvasPage, itemName: string) {
+  await page.locator('#cn-add-fab').click();
+  await page.getByRole('menuitem', { name: itemName }).click();
+}
+
+/** Parse the `.cn-world` camera (translate3d + scale) the spec already observes. */
+async function canvasCamera(page: CanvasPage) {
+  const style = await page.locator('.cn-world').getAttribute('style');
+  const match = style?.match(/translate3d\((-?[\d.]+)px,\s*(-?[\d.]+)px,\s*0px\)\s*scale\((-?[\d.]+)\)/);
+  expect(match, `parseable world camera in style: ${style}`).not.toBeNull();
+  return { x: Number(match![1]), y: Number(match![2]), z: Number(match![3]) };
+}
+
+/** Absolute client point at a board offset + the world point it maps to under the live camera. */
+async function boardPoint(page: CanvasPage, offsetX: number, offsetY: number) {
+  const box = await page.locator('.canvas-root').boundingBox();
+  expect(box, 'canvas root has a bounding box').not.toBeNull();
+  const cam = await canvasCamera(page);
+  return {
+    client: { x: box!.x + offsetX, y: box!.y + offsetY },
+    world: { x: (offsetX - cam.x) / cam.z, y: (offsetY - cam.y) / cam.z },
+  };
+}
+
 test('canvas section creation works with a mouse click and persists', async ({ page }) => {
   const container = process.env.WSD_TEST_CONTAINER || 'wsd-pro';
   const secret = readEnvValue('JWT_SECRET') ||
@@ -925,5 +955,333 @@ test('canvas read-only viewer cannot add text or image nodes', async ({ page }, 
     if (viewerId) {
       await fetch(`${BASE}/api/users/${viewerId}`, { method: 'DELETE', headers });
     }
+  }
+});
+
+test('canvas Esc commits editor text instead of discarding it', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-esc-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+    await pickFromAddMenuByFabId(page, 'Sticky note');
+
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    // The hint is part of the commit-on-Esc contract: it tells the user Esc finishes.
+    await expect(page.locator('.cn-editor-hint')).toContainText('Shift+Enter');
+    await editor.fill('Esc commits this text');
+    await editor.press('Shift+Enter');
+    await editor.pressSequentially('Second line');
+
+    await editor.press('Escape');
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.find((entry: { type: string }) => entry.type === 'note')?.text ?? null;
+    }).toBe('Esc commits this text\nSecond line');
+
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    await expect(page.locator('.cn-node .cn-text')).toContainText('Second line');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas right-click creation spawns at cursor', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-ctxpos-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+
+    // A point well away from the board centre so a centre-spawn regression
+    // (the old behaviour) lands hundreds of world units away and fails.
+    const point = await boardPoint(page, 180, 150);
+    await page.mouse.click(point.client.x, point.client.y, { button: 'right' });
+    const ctxMenu = page.getByRole('menu', { name: 'Canvas menu' });
+    await expect(ctxMenu).toBeVisible();
+    await ctxMenu.getByRole('menuitem', { name: /Sticky note/ }).click();
+
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    await editor.fill('Spawned at cursor');
+    await editor.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const node = canvas.nodes.find((entry: { type: string }) => entry.type === 'note');
+      if (!node) return false;
+      return node.text === 'Spawned at cursor'
+        && Math.abs(node.x + node.w / 2 - point.world.x) < 75
+        && Math.abs(node.y + node.h / 2 - point.world.y) < 75;
+    }).toBe(true);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas long text auto-grows node height on commit', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-grow-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+    await pickFromAddMenuByFabId(page, 'Sticky note');
+
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    // ~279 chars: at the default 220px note width this wraps far past 4 lines.
+    const longText = Array.from({ length: 40 }, () => 'growth').join(' ');
+    await editor.fill(longText);
+    await editor.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const node = canvas.nodes.find((entry: { type: string }) => entry.type === 'note');
+      return node && node.text === longText ? node.h : null;
+    }).not.toBeNull();
+    const canvas = await readCanvasDoc(slug, headers);
+    const node = canvas.nodes.find((entry: { type: string }) => entry.type === 'note');
+    expect(node.h).toBeGreaterThan(100);
+    expect(node.h).toBeLessThanOrEqual(900);
+
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    await expect(page.locator('.cn-node .cn-text')).toContainText('growth');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas just-added empty node is removed on close, pre-existing empty survives', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  // Part 1: a node created in this session and closed empty must not linger.
+  const first = await makeCanvasProject(`canvas-justadded-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, first.slug, first.token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+    await pickFromAddMenuByFabId(page, 'Sticky note');
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    // Prove the empty node actually reached the server before closing it,
+    // so the 0-node assertion below cannot pass vacuously.
+    await expect.poll(async () => (await readCanvasDoc(first.slug, first.headers)).nodes.length).toBe(1);
+    await editor.press('Escape');
+    await expect.poll(async () => (await readCanvasDoc(first.slug, first.headers)).nodes.length).toBe(0);
+  } finally {
+    await fetch(`${BASE}/api/projects/${first.slug}`, { method: 'DELETE', headers: first.headers });
+  }
+
+  // Part 2: the same empty close on a node that existed before this session
+  // must leave it alone (justAddedRef is session-scoped by design).
+  const second = await makeCanvasProject(`canvas-preempty-${testInfo.retry}`, [
+    { id: 'pre-empty', type: 'note', text: '', x: 40, y: 80, w: 220, h: 100, color: 'yellow' },
+  ]);
+  try {
+    await openCanvasTab(page, second.slug, second.token);
+    const nodeEl = page.locator('.cn-node[data-id="pre-empty"]');
+    await expect(nodeEl).toBeVisible();
+    await nodeEl.dblclick();
+    const editor = page.locator('.cn-editor[data-id="pre-empty"]');
+    await expect(editor).toBeVisible();
+    await editor.press('Escape');
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(second.slug, second.headers);
+      return canvas.nodes.map((entry: { id: string }) => entry.id);
+    }).toEqual(['pre-empty']);
+  } finally {
+    await fetch(`${BASE}/api/projects/${second.slug}`, { method: 'DELETE', headers: second.headers });
+  }
+});
+
+test('canvas double-click image focuses alt input', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-imgfocus-${testInfo.retry}`, [
+    { id: 'seed-img', type: 'image', src: TINY_PNG_SRC, alt: 'Seed alt', x: 40, y: 80, w: 240, h: 160 },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-node.image')).toHaveCount(1);
+
+    await page.locator('.cn-node[data-id="seed-img"]').dblclick();
+    const altInput = page.locator('#cn-alt-input');
+    await expect(altInput).toBeVisible();
+    await expect(altInput).toBeFocused();
+    await altInput.fill('Focused alt text');
+    await altInput.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.find((entry: { id: string }) => entry.id === 'seed-img')?.alt ?? null;
+    }).toBe('Focused alt text');
+    await expect(page.locator('.cn-node.image img.cn-image')).toHaveAttribute('alt', 'Focused alt text');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas shape kind converts via context menu', async ({ page, browser }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers, secret } = await makeCanvasProject(`canvas-shapekind-${testInfo.retry}`, [
+    { id: 'seed-rect', type: 'shape', shape: 'rect', text: 'Keep this text', x: 40, y: 80, w: 160, h: 120, color: 'yellow' },
+  ]);
+  let viewerId: string | null = null;
+  let viewerCtx: Awaited<ReturnType<typeof browser.newContext>> | null = null;
+  try {
+    await openCanvasTab(page, slug, token);
+    const nodeEl = page.locator('.cn-node[data-id="seed-rect"]');
+    await expect(nodeEl).toBeVisible();
+
+    await nodeEl.click({ button: 'right' });
+    const ctxMenu = page.getByRole('menu', { name: 'Canvas menu' });
+    await expect(ctxMenu).toBeVisible();
+    await ctxMenu.getByRole('menuitem', { name: 'Triangle' }).click();
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const node = canvas.nodes.find((entry: { id: string }) => entry.id === 'seed-rect');
+      return node ? { shape: node.shape, text: node.text } : null;
+    }).toEqual({ shape: 'triangle', text: 'Keep this text' });
+    await expect(page.locator('.cn-node[data-id="seed-rect"]')).toHaveClass(/cn-shape-triangle/);
+
+    // The conversion group is an editor affordance: a read-only viewer gets
+    // the node but no shape items in its context menu (and no FAB).
+    const viewerRes = await fetch(`${BASE}/api/users`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ username: `canvas-shape-viewer-${Date.now().toString(36)}`, password: 'Canvas-viewer-1', role: 'viewer' }),
+    });
+    expect(viewerRes.status, 'create a viewer member').toBe(201);
+    const viewer = await viewerRes.json();
+    viewerId = viewer.id;
+    const memberRes = await fetch(`${BASE}/api/projects/${slug}/members`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ userId: viewer.id, role: 'viewer' }),
+    });
+    expect(memberRes.status, 'add the viewer as a project member').toBe(200);
+    const viewerToken = jwt.sign(
+      { id: viewer.id, username: viewer.username, role: 'viewer', tv: viewer.tokenVersion || 0, jti: 'canvas-shapekind-viewer' },
+      secret,
+      { expiresIn: '10m' }
+    );
+    viewerCtx = await browser.newContext();
+    const viewerPage = await viewerCtx.newPage();
+    await openCanvasTab(viewerPage, slug, viewerToken);
+    const viewerNode = viewerPage.locator('.cn-node[data-id="seed-rect"]');
+    await expect(viewerNode).toBeVisible();
+    await expect(viewerPage.locator('#cn-add-fab')).toHaveCount(0);
+    await viewerNode.click({ button: 'right' });
+    const viewerMenu = viewerPage.getByRole('menu', { name: 'Canvas menu' });
+    await expect(viewerMenu.getByRole('menuitem', { name: 'Triangle' })).toHaveCount(0);
+    await expect(viewerMenu.getByRole('menuitem', { name: 'Rectangle' })).toHaveCount(0);
+  } finally {
+    if (viewerCtx) await viewerCtx.close().catch(() => undefined);
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+    if (viewerId) {
+      await fetch(`${BASE}/api/users/${viewerId}`, { method: 'DELETE', headers });
+    }
+  }
+});
+
+test('canvas empty-board dblclick creates exactly one note', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-dblclick-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    const empty = page.locator('.cn-empty');
+    await expect(empty).toBeVisible();
+
+    // The placeholder's single-click path fires on the first click of the
+    // pair; the dblclick handler must not add a second note on top of it.
+    await empty.dblclick();
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    await expect(page.locator('.cn-node')).toHaveCount(1);
+    await editor.fill('Exactly one note');
+    await editor.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.map((entry: { type: string; text: string }) => ({ type: entry.type, text: entry.text }));
+    }).toEqual([{ type: 'note', text: 'Exactly one note' }]);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas empty-board right-click menu creates a frame at cursor', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-ctxframe-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+
+    const point = await boardPoint(page, 260, 190);
+    await page.mouse.click(point.client.x, point.client.y, { button: 'right' });
+    const ctxMenu = page.getByRole('menu', { name: 'Canvas menu' });
+    await expect(ctxMenu).toBeVisible();
+    // The empty-board menu carries the Frame row plus all four shape rows.
+    for (const item of ['Rectangle', 'Ellipse', 'Diamond', 'Triangle', 'Frame']) {
+      await expect(ctxMenu.getByRole('menuitem', { name: item })).toBeVisible();
+    }
+    await ctxMenu.getByRole('menuitem', { name: 'Frame' }).click();
+
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    await editor.fill('Cursor frame');
+    await editor.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const node = canvas.nodes.find((entry: { type: string }) => entry.type === 'frame');
+      if (!node) return false;
+      return node.text === 'Cursor frame'
+        && Math.abs(node.x + node.w / 2 - point.world.x) < 100
+        && Math.abs(node.y + node.h / 2 - point.world.y) < 100;
+    }).toBe(true);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas image-too-large notice formats the cap via fmtBytes (MiB)', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-overcap-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      pickFromAddMenuByFabId(page, 'Choose an image to add to the canvas'),
+    ]);
+    await chooser.setFiles({ name: 'big.png', mimeType: 'image/png', buffer: Buffer.alloc(1_048_577, 0x07) });
+    await expect(page.locator('.cn-notice')).toContainText('too large');
+    await expect(page.locator('.cn-notice')).toContainText('1.00 MiB');
+    const canvas = await readCanvasDoc(slug, headers);
+    expect(canvas.nodes).toHaveLength(0);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas FAB order places Image after Text', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-faborder-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+
+    await page.locator('#cn-add-fab').click();
+    const labels = await page.locator('#cn-add-menu .cn-add-item').evaluateAll((items) =>
+      items.map((item) => item.getAttribute('aria-label')));
+    const textIndex = labels.indexOf('Text');
+    const imageIndex = labels.indexOf('Choose an image to add to the canvas');
+    expect(textIndex, 'Text row present in the FAB menu').toBeGreaterThanOrEqual(0);
+    expect(imageIndex, 'Image row present in the FAB menu').toBeGreaterThan(textIndex);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }
 });
