@@ -46,7 +46,7 @@
     "@types/multer": "^2.3.0",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
-    "playwright": "^1.65.2",
+    "playwright": "^1.66.1",
     "typescript": "^7.0.2"
   }
 }
