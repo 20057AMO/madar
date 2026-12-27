@@ -360,7 +360,19 @@ function isClipboardImageSrc(v: unknown): v is string {
   if (padding === 2 && (CLIPBOARD_B64.indexOf(payload[payload.length - 3]) & 0x0f) !== 0) return false;
   if (padding === 1 && (CLIPBOARD_B64.indexOf(payload[payload.length - 2]) & 0x03) !== 0) return false;
   const decodedBytes = (payload.length * 3) / 4 - padding;
-  return decodedBytes > 0 && decodedBytes <= CANVAS_IMAGE_MAX_BYTES;
+  if (decodedBytes <= 0 || decodedBytes > CANVAS_IMAGE_MAX_BYTES) return false;
+  try {
+    const head = atob(payload.slice(0, 16));
+    const byteAt = (i: number) => head.charCodeAt(i) || 0;
+    const kind = match[1];
+    if (kind === 'png') return decodedBytes >= 8 && byteAt(0) === 0x89 && byteAt(1) === 0x50 && byteAt(2) === 0x4e && byteAt(3) === 0x47 && byteAt(4) === 0x0d && byteAt(5) === 0x0a && byteAt(6) === 0x1a && byteAt(7) === 0x0a;
+    if (kind === 'jpeg') return decodedBytes >= 3 && byteAt(0) === 0xff && byteAt(1) === 0xd8 && byteAt(2) === 0xff;
+    if (kind === 'gif') return decodedBytes >= 6 && (head.startsWith('GIF87a') || head.startsWith('GIF89a'));
+    if (kind === 'webp') return decodedBytes >= 12 && head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP';
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 /** Defensive shape for anything parsed out of a system clipboard. */
@@ -422,6 +434,20 @@ function sanitizeClipboardPayload(nodes: unknown, edges: unknown): { nodes: Canv
   const ids = new Set(clean.map((n) => n.id));
   for (const n of clean) {
     if (n.parent && !ids.has(n.parent)) delete n.parent;
+    if (n.parent === n.id) delete n.parent;
+  }
+  const byIdClean = new Map(clean.map((n) => [n.id, n]));
+  for (const n of clean) {
+    const visited = new Set<string>([n.id]);
+    let cur: CanvasNode = n;
+    while (cur.parent) {
+      const parentId = cur.parent;
+      if (visited.has(parentId)) { delete cur.parent; break; }
+      visited.add(parentId);
+      const next = byIdClean.get(parentId);
+      if (!next) break;
+      cur = next;
+    }
   }
   const cleanEdges: CanvasEdge[] = [];
   const rawEdges = Array.isArray(edges) ? edges.slice(0, MAX_EDGES) : [];
@@ -1707,18 +1733,19 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const meta = e.ctrlKey || e.metaKey;
-      if (meta && (e.key === 'f' || e.key === 'F')) {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-        return;
-      }
       if (!target) return;
       const tag = target.tagName;
       if (target.closest?.('.modal-overlay')) return;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (target.isContentEditable) return;
       if ((tag === 'BUTTON' || tag === 'A' || target.closest?.('[role="button"]')) && e.key !== ' ' && !meta) return;
+      if (meta && (e.key === 'f' || e.key === 'F')) {
+        e.preventDefault();
+        e.stopPropagation();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
       if (meta && (e.key === 'z' || e.key === 'Z' || e.key === 'y' || e.key === 'Y')) {
         e.preventDefault();
         if ((e.key === 'y' || e.key === 'Y') || e.shiftKey) redo();
@@ -2193,7 +2220,15 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     const innerW = Math.max(40, node.w - 22) * (narrow ? 0.6 : 1);
     const charsPerLine = Math.max(8, Math.floor(innerW / (fontSize * 0.6)));
     let lines = 0;
-    for (const para of text.split('\n')) lines += Math.max(1, Math.ceil(para.length / charsPerLine));
+    for (const para of text.split('\n')) {
+      let weighted = 0;
+      for (const ch of para) {
+        const cp = ch.codePointAt(0) ?? 0;
+        const wide = (cp >= 0x1100 && cp <= 0x11ff) || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x2fa1f) || cp > 0xffff;
+        weighted += wide ? 2 : 1;
+      }
+      lines += Math.max(1, Math.ceil(weighted / charsPerLine));
+    }
     const needed = Math.min(900, Math.ceil(lines * fontSize * 1.4) + 24);
     if (needed > node.h) patchNode(node.id, { h: needed }, false);
   };
@@ -2274,7 +2309,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   };
 
   // ── PNG export (2D re-render of the board) ───────────────
-  const exportPng = () => {
+  const exportPng = async () => {
     const d = docRef.current;
     if (!d || !d.nodes.length) {
       setNotice(t('canvas.noticeExportEmpty'));
@@ -2311,6 +2346,17 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     const byId = new Map(d.nodes.map((n) => [n.id, n]));
     const ox = -minX;
     const oy = -minY;
+
+    const loadedImages = new Map<string, HTMLImageElement>();
+    await Promise.all(d.nodes.filter((n) => n.type === 'image' && n.src).map(async (n) => {
+      const img = new Image();
+      await new Promise<void>((resolve) => {
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+        img.src = n.src as string;
+      });
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) loadedImages.set(n.id, img);
+    }));
 
     // Edges — the same quadratic curve as the on-screen renderer.
     for (const edge of d.edges) {
@@ -2356,7 +2402,19 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       ctx.closePath();
       ctx.fillStyle = EXPORT_COLORS[n.color ?? 'yellow'] ?? EXPORT_COLORS.yellow;
       ctx.fill();
-      if (n.type === 'image') continue;
+      if (n.type === 'image') {
+        const img = loadedImages.get(n.id);
+        if (img) {
+          ctx.save();
+          ctx.clip();
+          const coverScale = Math.max(n.w / img.naturalWidth, n.h / img.naturalHeight);
+          const dw = img.naturalWidth * coverScale;
+          const dh = img.naturalHeight * coverScale;
+          ctx.drawImage(img, x + (n.w - dw) / 2, y + (n.h - dh) / 2, dw, dh);
+          ctx.restore();
+        }
+        continue;
+      }
 
       ctx.fillStyle = '#e8e9ea';
       const fontSize = n.fontSize ?? 13;

@@ -86,8 +86,19 @@ const frameNode = (id: string, text: string, over: Record<string, unknown> = {})
   ...over,
 });
 
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_SIG = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+const WEBP_SIG = Buffer.from('RIFF\0\0\0\0WEBP', 'latin1');
+const dataUrl = (mime: string, bytes: Buffer): string =>
+  `data:image/${mime};base64,${bytes.toString('base64')}`;
 const pngSrc = (bytes = 'canvas-fixture-png'): string =>
-  `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;
+  dataUrl('png', Buffer.concat([PNG_SIG, Buffer.from(bytes)]));
+const jpegSrc = (bytes = 'canvas-fixture-jpeg'): string =>
+  dataUrl('jpeg', Buffer.concat([JPEG_SIG, Buffer.from(bytes)]));
+const gifSrc = (bytes = 'canvas-fixture-gif', version: 'GIF87a' | 'GIF89a' = 'GIF89a'): string =>
+  dataUrl('gif', Buffer.concat([Buffer.from(version, 'ascii'), Buffer.from(bytes)]));
+const webpSrc = (bytes = 'canvas-fixture-webp'): string =>
+  dataUrl('webp', Buffer.concat([WEBP_SIG, Buffer.from(bytes)]));
 
 const imageNode = (id: string, src: string = pngSrc(), over: Record<string, unknown> = {}): any => ({
   id,
@@ -1161,35 +1172,35 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
 
   test('image src matrix: png/jpeg/webp/gif data URLs accepted, svg/https/malformed/oversized rejected without clobbering', async () => {
     const slug = await createTestProject('cv-img-src');
-    const payload = Buffer.from('matrix-image-bytes').toString('base64');
+    const validByMime: Record<string, string> = {
+      png: pngSrc('matrix-image-bytes'),
+      jpeg: jpegSrc('matrix-image-bytes'),
+      webp: webpSrc('matrix-image-bytes'),
+      gif: gifSrc('matrix-image-bytes'),
+    };
     let lastValidSrc = '';
-    for (const mime of ['png', 'jpeg', 'webp', 'gif']) {
-      const src = `data:image/${mime};base64,${payload}`;
+    for (const [mime, src] of Object.entries(validByMime)) {
       const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-1', src)], edges: [] });
       assert.strictEqual(put.status, 200, `${mime} data URL accepted: ${JSON.stringify(put.json)}`);
       assert.strictEqual(put.json.nodes[0].src, src);
       lastValidSrc = src;
     }
 
-    // Canonical short payloads (zero unused trailing bits) pass; the same
-    // bytes with non-zero trailing bits (AB==, AAB=) are a different,
-    // non-canonical encoding of them and must be refused exactly like any
-    // other invalid src — the backend re-encodes and compares.
-    for (const short of ['AA==', 'AAA=', 'AAAA']) {
-      const src = `data:image/png;base64,${short}`;
-      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-1', src)], edges: [] });
-      assert.strictEqual(put.status, 200, `canonical short payload ${short} accepted: ${JSON.stringify(put.json)}`);
-      lastValidSrc = src;
-    }
-
+    // Canonical short payloads (zero unused trailing bits) are no longer
+    // sufficient on their own: the decoded bytes must also carry a valid
+    // signature for the declared mime, so these short non-image payloads
+    // are refused exactly like any other invalid src.
     const invalid: Array<[string, string]> = [
+      ['canonical short payload AA==', 'data:image/png;base64,AA=='],
+      ['canonical short payload AAA=', 'data:image/png;base64,AAA='],
+      ['canonical short payload AAAA', 'data:image/png;base64,AAAA'],
       ['svg data URL', `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')}`],
       ['remote https URL', 'https://example.com/diagram.png'],
       ['malformed base64', 'data:image/png;base64,!!!not-base64!!!'],
       ['empty payload', 'data:image/png;base64,'],
       ['non-canonical trailing bits AB==', 'data:image/png;base64,AB=='],
       ['non-canonical trailing bits AAB=', 'data:image/png;base64,AAB='],
-      ['decoded over 1 MiB', `data:image/png;base64,${Buffer.alloc(MAX_IMAGE_BYTES + 1, 0x61).toString('base64')}`],
+      ['decoded over 1 MiB', dataUrl('png', Buffer.concat([PNG_SIG, Buffer.alloc(MAX_IMAGE_BYTES + 1 - PNG_SIG.length, 0x61)]))],
       ['data URL over char cap', `data:image/png;base64,${'A'.repeat(MAX_IMAGE_DATA_URL)}`],
     ];
     for (const [label, src] of invalid) {
@@ -1199,6 +1210,43 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
       const got = (await api('GET', `/projects/${slug}/canvas`)).json;
       assert.strictEqual(got.nodes.length, 1, `${label}: stored board untouched`);
       assert.strictEqual(got.nodes[0].src, lastValidSrc, `${label}: previous image preserved`);
+    }
+  });
+
+  test('image signature pins: mismatched mime/bytes, partial PNG and RIFF-only WebP rejected; GIF87a and GIF89a accepted', async () => {
+    const slug = await createTestProject('cv-img-signatures');
+    const seed = pngSrc('signature-seed');
+    const seeded = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-1', seed)], edges: [] });
+    assert.strictEqual(seeded.status, 200, `seed: ${JSON.stringify(seeded.json)}`);
+
+    const jpegBytesAsPng = dataUrl('png', Buffer.concat([JPEG_SIG, Buffer.from('jpeg-bytes')]));
+    const pngBytesAsJpeg = dataUrl('jpeg', Buffer.concat([PNG_SIG, Buffer.from('png-bytes')]));
+    const riffOnly11 = dataUrl('webp', Buffer.from('RIFF0000000', 'ascii'));
+    const riffMissingWebp = dataUrl('webp', Buffer.from('RIFF00000000JUNK', 'ascii'));
+    const partialPng7 = dataUrl('png', PNG_SIG.subarray(0, 7));
+    const bad: Array<[string, string]> = [
+      ['declared png with JPEG bytes', jpegBytesAsPng],
+      ['declared jpeg with PNG bytes', pngBytesAsJpeg],
+      ['11-byte RIFF-only WebP', riffOnly11],
+      ['WebP missing WEBP chunk', riffMissingWebp],
+      ['7-byte partial PNG signature', partialPng7],
+    ];
+    for (const [label, src] of bad) {
+      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-bad', src)], edges: [] });
+      assert.strictEqual(put.status, 400, `${label} rejected`);
+      assert.match(String(put.json.error), /image nodes require a valid image data URL/, `${label} error`);
+      const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+      assert.strictEqual(got.nodes.length, 1, `${label}: stored board untouched`);
+      assert.strictEqual(got.nodes[0].src, seed, `${label}: previous image preserved`);
+    }
+
+    for (const [label, src] of [
+      ['GIF87a', gifSrc('gif87', 'GIF87a')],
+      ['GIF89a', gifSrc('gif89', 'GIF89a')],
+    ] as Array<[string, string]>) {
+      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-1', src)], edges: [] });
+      assert.strictEqual(put.status, 200, `${label} accepted: ${JSON.stringify(put.json)}`);
+      assert.strictEqual(put.json.nodes[0].src, src);
     }
   });
 
@@ -1245,8 +1293,8 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
 
   test('mirror and AI context render [text]/[image] markers and never leak the data URL or base64 payload', async () => {
     const slug = await createTestProject('cv-miro-mirror');
-    const payload = Buffer.from(`mirror-payload-${slug}`).toString('base64');
-    const src = `data:image/png;base64,${payload}`;
+    const src = pngSrc(`mirror-payload-${slug}`);
+    const payload = src.slice(src.indexOf(',') + 1);
     const put = await api('PUT', `/projects/${slug}/canvas`, {
       nodes: [
         textNode('mir-text', 'Mirror heading'),
@@ -1337,7 +1385,11 @@ describe('Project canvas Miro extension (offline lenient load)', () => {
       imageNode('bad-svg', `data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}`),
       imageNode('bad-https', 'https://example.com/x.png'),
       imageNode('bad-b64', 'data:image/png;base64,%%%'),
-      imageNode('bad-big', `data:image/png;base64,${Buffer.alloc(MAX_IMAGE_BYTES + 1, 0x62).toString('base64')}`),
+      imageNode('bad-sig-png', dataUrl('png', Buffer.concat([JPEG_SIG, Buffer.from('lenient-jpeg')]))),
+      imageNode('bad-sig-jpeg', dataUrl('jpeg', Buffer.concat([PNG_SIG, Buffer.from('lenient-png')]))),
+      imageNode('bad-sig-partial', dataUrl('png', PNG_SIG.subarray(0, 7))),
+      imageNode('bad-sig-riff', dataUrl('webp', Buffer.from('RIFF0000000', 'ascii'))),
+      imageNode('bad-big', dataUrl('png', Buffer.concat([PNG_SIG, Buffer.alloc(MAX_IMAGE_BYTES + 1 - PNG_SIG.length, 0x62)]))),
       imageNode('bad-long', `data:image/png;base64,${'A'.repeat(MAX_IMAGE_DATA_URL)}`),
       ...Array.from({ length: 6 }, (_, i) => imageNode(`ok-${i + 2}`, pngSrc(`lenient-${i + 2}`))),
       { id: 'shape-bogus', type: 'shape', shape: 'hexagon', text: 'legacy', x: 0, y: 0, w: 160, h: 120, color: 'blue' },
@@ -1375,6 +1427,36 @@ describe('Project canvas Miro extension (offline lenient load)', () => {
         new RegExp(`Too many canvas images \\(max ${MAX_IMAGES}\\)`)
       );
       assert.strictEqual(fs.existsSync(path.join(dir, 'canvas.json')), false, 'refused saves persist nothing');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('strict saveCanvas checks decoded byte signatures against the declared mime', () => {
+    const slug = uniqueId('canvas-strict-signature');
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    try {
+      for (const src of [
+        dataUrl('png', Buffer.concat([JPEG_SIG, Buffer.from('strict-jpeg')])),
+        dataUrl('jpeg', Buffer.concat([PNG_SIG, Buffer.from('strict-png')])),
+        dataUrl('png', PNG_SIG.subarray(0, 7)),
+        dataUrl('webp', Buffer.from('RIFF0000000', 'ascii')),
+        dataUrl('webp', Buffer.from('RIFF00000000JUNK', 'ascii')),
+      ]) {
+        assert.throws(
+          () => saveCanvas(slug, { nodes: [imageNode('x', src)], edges: [] }),
+          /image nodes require a valid image data URL/
+        );
+      }
+      assert.strictEqual(fs.existsSync(path.join(dir, 'canvas.json')), false, 'refused saves persist nothing');
+      assert.doesNotThrow(
+        () => saveCanvas(slug, { nodes: [imageNode('g87', gifSrc('g87', 'GIF87a'))], edges: [] }),
+        'GIF87a accepted'
+      );
+      assert.doesNotThrow(
+        () => saveCanvas(slug, { nodes: [imageNode('g89', gifSrc('g89', 'GIF89a'))], edges: [] }),
+        'GIF89a accepted'
+      );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -76,18 +76,16 @@ async function openCanvasTab(page: CanvasPage, slug: string, token: string) {
   await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
 }
 
-/** Open the Add menu and pick an item by its accessible name (aria-label on the menuitem). */
+/**
+ * Open the Add menu and pick an item by its accessible name (aria-label on the menuitem).
+ * Always open via the unambiguous FAB id: on an EMPTY board `.cn-empty[role=button]`
+ * carries the same "Add to canvas" accessible name as `#cn-add-fab`, so a role query
+ * is strict-mode ambiguous there (the known Add → Text flake).
+ */
 async function pickFromAddMenu(page: CanvasPage, itemName: string) {
-  await page.getByRole('button', { name: 'Add to canvas' }).click();
-  await page.getByRole('menuitem', { name: itemName }).click();
+  await pickFromAddMenuByFabId(page, itemName);
 }
 
-/**
- * Same as pickFromAddMenu but opens the menu via the unambiguous FAB id:
- * on an EMPTY board `.cn-empty[role=button]` carries the same
- * "Add to canvas" accessible name as `#cn-add-fab`, so a role query is
- * strict-mode ambiguous there (the known Add → Text flake).
- */
 async function pickFromAddMenuByFabId(page: CanvasPage, itemName: string) {
   await page.locator('#cn-add-fab').click();
   await page.getByRole('menuitem', { name: itemName }).click();
@@ -914,6 +912,85 @@ test('canvas clipboard: a pasted image with non-canonical base64 trailing bits (
   }
 });
 
+test('canvas clipboard: pasted parent cycles (A→B→A) and self-parent are broken while valid parent chains survive', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-clipcycle-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+    await page.evaluate(async (payload) => {
+      await navigator.clipboard.writeText(payload);
+    }, JSON.stringify({
+      nodes: [
+        { id: 'cycle-a', type: 'frame', text: 'A', parent: 'cycle-b', x: 40, y: 40, w: 400, h: 300 },
+        { id: 'cycle-b', type: 'frame', text: 'B', parent: 'cycle-a', x: 80, y: 60, w: 400, h: 300 },
+        { id: 'self-c', type: 'frame', text: 'C', parent: 'self-c', x: 600, y: 40, w: 300, h: 240 },
+        { id: 'ok-parent', type: 'frame', text: 'Valid frame', x: 1000, y: 40, w: 400, h: 320 },
+        { id: 'ok-child', type: 'note', text: 'Valid child', parent: 'ok-parent', x: 1100, y: 100, w: 180, h: 100 },
+      ],
+      edges: [],
+    }));
+
+    await page.locator('.canvas-root').click({ position: { x: 16, y: 16 } });
+    await page.keyboard.press('Control+V');
+
+    await expect.poll(async () => (await readCanvasDoc(slug, headers)).nodes.length).toBe(5);
+    const canvas = await readCanvasDoc(slug, headers);
+    const byId = new Map<string, any>(canvas.nodes.map((entry: any) => [entry.id, entry]));
+    expect(canvas.nodes.map((entry: any) => entry.text).sort()).toEqual(['A', 'B', 'C', 'Valid child', 'Valid frame']);
+    for (const node of canvas.nodes) {
+      expect(node.parent, `${node.text} must not be its own parent`).not.toBe(node.id);
+      const visited = new Set<string>([node.id]);
+      let cur: any = node;
+      while (cur.parent) {
+        expect(visited.has(cur.parent), `parent chain from ${node.text} must terminate`).toBe(false);
+        visited.add(cur.parent);
+        cur = byId.get(cur.parent);
+        expect(cur, `parent of ${node.text} must exist`).toBeDefined();
+      }
+    }
+    const child = canvas.nodes.find((entry: any) => entry.text === 'Valid child');
+    const parent = canvas.nodes.find((entry: any) => entry.text === 'Valid frame');
+    expect(child.parent, 'a legitimate parent link survives sanitization').toBe(parent.id);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas clipboard: an image declared png with JPEG bytes is dropped, sibling text and valid png survive', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-clipsig-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const jpegAsPngSrc = `data:image/png;base64,${jpegBytes.toString('base64')}`;
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+    await page.evaluate(async (payload) => {
+      await navigator.clipboard.writeText(payload);
+    }, JSON.stringify({
+      nodes: [
+        { id: 'wrong-sig', type: 'image', src: jpegAsPngSrc, alt: 'Wrong signature', x: 40, y: 80, w: 240, h: 160 },
+        { id: 'good-png', type: 'image', src: TINY_PNG_SRC, alt: 'Real PNG', x: 320, y: 80, w: 240, h: 160 },
+        { id: 'good-text', type: 'text', text: 'Survives the paste', x: 600, y: 80, w: 260, h: 64, color: 'blue', fontSize: 20 },
+      ],
+      edges: [],
+    }));
+
+    await page.locator('.canvas-root').click({ position: { x: 16, y: 16 } });
+    await page.keyboard.press('Control+V');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.map((entry: { type: string }) => entry.type).sort();
+    }).toEqual(['image', 'text']);
+    const canvas = await readCanvasDoc(slug, headers);
+    expect(canvas.nodes.find((entry: any) => entry.type === 'image')?.src).toBe(TINY_PNG_SRC);
+    expect(canvas.nodes.find((entry: any) => entry.type === 'text')?.text).toBe('Survives the paste');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
 test('canvas read-only viewer cannot add text or image nodes', async ({ page }, testInfo) => {
   test.setTimeout(90_000);
   const { slug, token, headers, secret } = await makeCanvasProject(`canvas-readonly-${testInfo.retry}`, [
@@ -943,7 +1020,7 @@ test('canvas read-only viewer cannot add text or image nodes', async ({ page }, 
 
     await openCanvasTab(page, slug, viewerToken);
     await expect(page.locator('.cn-node[data-id="seed-text"] .cn-text')).toHaveText('Seeded heading');
-    await expect(page.getByRole('button', { name: 'Add to canvas' })).toHaveCount(0);
+    await expect(page.locator('#cn-add-fab')).toHaveCount(0);
     await expect(page.locator('.cn-image-input')).toHaveCount(0);
     await expect(page.getByRole('menuitem', { name: 'Text' })).toHaveCount(0);
     await expect(page.getByRole('menuitem', { name: 'Choose an image to add to the canvas' })).toHaveCount(0);
@@ -1049,6 +1126,45 @@ test('canvas long text auto-grows node height on commit', async ({ page }, testI
     await page.reload();
     await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
     await expect(page.locator('.cn-node .cn-text')).toContainText('growth');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas CJK text auto-grows node height on commit', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  // fontSize 18 on a 220px note makes ~40 CJK chars wrap past the 100px
+  // default only when wide (CJK) code points are weighted ~2x per line.
+  const { slug, token, headers } = await makeCanvasProject(`canvas-grow-cjk-${testInfo.retry}`, [
+    { id: 'cjk-note', type: 'note', text: '', x: 40, y: 80, w: 220, h: 100, color: 'yellow', fontSize: 18 },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+    const nodeEl = page.locator('.cn-node[data-id="cjk-note"]');
+    await expect(nodeEl).toBeVisible();
+    await nodeEl.dblclick();
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    const cjkText = '规划画布自动增高验证中文字符宽度计算与换行处理规则确保每一行都不会被截断而是自动扩展';
+    expect([...cjkText].length).toBeGreaterThanOrEqual(40);
+    expect([...cjkText].length).toBeLessThanOrEqual(45);
+    await editor.fill(cjkText);
+    await editor.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const node = canvas.nodes.find((entry: { id: string }) => entry.id === 'cjk-note');
+      if (!node || node.text !== cjkText || !(node.h > 100 && node.h <= 900)) return null;
+      return node.h;
+    }).not.toBeNull();
+    const canvas = await readCanvasDoc(slug, headers);
+    const node = canvas.nodes.find((entry: { id: string }) => entry.id === 'cjk-note');
+    expect(node.h).toBeGreaterThan(100);
+    expect(node.h).toBeLessThanOrEqual(900);
+
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    await expect(page.locator('.cn-node .cn-text')).toContainText('中文字符宽度');
   } finally {
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }

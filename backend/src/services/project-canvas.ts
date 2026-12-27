@@ -191,6 +191,25 @@ function normalizeFontSize(value: unknown): number | undefined {
   return Math.round(Math.max(10, Math.min(36, value)));
 }
 
+function matchesImageSignature(bytes: Buffer, subtype: string): boolean {
+  const head = bytes.subarray(0, 12);
+  if (subtype === 'png') {
+    return head.length >= 8
+      && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47
+      && head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a;
+  }
+  if (subtype === 'jpeg') {
+    return head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  }
+  if (subtype === 'gif') {
+    return head.length >= 6 && (head.toString('ascii', 0, 6) === 'GIF87a' || head.toString('ascii', 0, 6) === 'GIF89a');
+  }
+  if (subtype === 'webp') {
+    return head.length >= 12 && head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP';
+  }
+  return false;
+}
+
 function isImageSrc(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   if (value.length === 0 || value.length > MAX_IMAGE_DATA_URL) return false;
@@ -207,6 +226,7 @@ function isImageSrc(value: unknown): value is string {
     const normalized = bytes.toString('base64').replace(/=+$/, '');
     const source = payload.replace(/=+$/, '');
     if (normalized !== source) return false;
+    if (!matchesImageSignature(bytes, match[1])) return false;
     return true;
   } catch {
     return false;
