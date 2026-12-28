@@ -59,7 +59,7 @@ const edge = (id: string, from: string, to: string, label?: string) => ({
 const shapeNode = (
   id: string,
   text: string,
-  kind: 'rect' | 'ellipse' | 'diamond' = 'rect',
+  kind: CanvasShapeKind = 'rect',
   over: Record<string, unknown> = {}
 ): any => ({
   id,
@@ -1457,6 +1457,134 @@ describe('Project canvas Miro extension (offline lenient load)', () => {
         () => saveCanvas(slug, { nodes: [imageNode('g89', gifSrc('g89', 'GIF89a'))], edges: [] }),
         'GIF89a accepted'
       );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const SHAPE_KIND_ERROR_CONTRACT = "shape nodes require shape: 'rect' | 'ellipse' | 'diamond' | 'triangle' | 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor'";
+  const PROGRAMMER_SHAPES: CanvasShapeKind[] = ['database', 'server', 'cloud', 'api', 'queue', 'document', 'actor'];
+
+  test('strict saveCanvas accepts all seven programmer shapes and clamps shape fontSize', () => {
+    const slug = uniqueId('canvas-prog-shapes');
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    try {
+      const nodes = PROGRAMMER_SHAPES.map((kind) => shapeNode(`p-${kind}`, kind, kind,
+        kind === 'database' ? { fontSize: 99, align: 'right', textAlign: 'left' }
+          : kind === 'cloud' ? { fontSize: 5 }
+            : kind === 'actor' ? { fontSize: 24.6 }
+              : {}
+      ));
+      saveCanvas(slug, { nodes, edges: [] });
+      const saved = loadCanvas(slug);
+      assert.deepStrictEqual(saved.nodes.map((n) => (n as any).shape), PROGRAMMER_SHAPES);
+      const byId = (id: string) => saved.nodes.find((n) => n.id === id) as any;
+      assert.strictEqual(byId('p-database').fontSize, 36, 'fontSize above 36 clamps down');
+      assert.strictEqual(byId('p-database').align, 'right', 'shape align preserved');
+      assert.strictEqual('textAlign' in byId('p-database'), false, 'textAlign ignored on shapes');
+      assert.strictEqual(byId('p-cloud').fontSize, 10, 'fontSize below 10 clamps up');
+      assert.strictEqual(byId('p-actor').fontSize, 25, 'fractional fontSize rounds');
+      assert.strictEqual('fontSize' in byId('p-server'), false, 'missing fontSize stays absent');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('lenient load preserves shape fontSize while coercing an unknown shape to rect', () => {
+    const slug = uniqueId('canvas-lenient-font');
+    const dir = plantCanvas(slug, [
+      shapeNode('l-db', 'Stored', 'database', { fontSize: 24, align: 'center' }),
+      shapeNode('l-bogus', 'Legacy', 'hexagon' as unknown as CanvasShapeKind, { fontSize: 18 }),
+    ]);
+    try {
+      const doc = loadCanvas(slug);
+      const byId = (id: string) => doc.nodes.find((n) => n.id === id) as any;
+      assert.deepStrictEqual(
+        { shape: byId('l-db').shape, fontSize: byId('l-db').fontSize, align: byId('l-db').align },
+        { shape: 'database', fontSize: 24, align: 'center' }
+      );
+      assert.deepStrictEqual(
+        { shape: byId('l-bogus').shape, fontSize: byId('l-bogus').fontSize },
+        { shape: 'rect', fontSize: 18 }
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('node-patch fontSize applies to shapes while textAlign stays ignored and align still works', () => {
+    const slug = uniqueId('canvas-patch-font');
+    const dir = plantCanvas(slug, [shapeNode('s-font', 'Sized', 'database', { fontSize: 14 })]);
+    try {
+      const res = applyCanvasOps(slug, [{
+        op: 'node-patch', id: 's-font', patch: { fontSize: 99, textAlign: 'right', align: 'center' },
+      }]);
+      const applied = res.ops.find((op) => op.op === 'node-patch') as any;
+      assert.deepStrictEqual(applied.patch, { align: 'center', fontSize: 36 }, 'applied op excludes textAlign and clamps fontSize');
+      const saved = res.canvas.nodes.find((n) => n.id === 's-font') as any;
+      assert.strictEqual(saved.fontSize, 36);
+      assert.strictEqual(saved.align, 'center');
+      assert.strictEqual('textAlign' in saved, false, 'textAlign never lands on a shape');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('node-patch shape converts a shape and broadcasts the applied shape', () => {
+    const slug = uniqueId('canvas-patch-shape');
+    const dir = plantCanvas(slug, [shapeNode('s-conv', 'Keep me', 'rect')]);
+    try {
+      const res = applyCanvasOps(slug, [{ op: 'node-patch', id: 's-conv', patch: { shape: 'database' } }]);
+      assert.deepStrictEqual(res.ops, [{ op: 'node-patch', id: 's-conv', patch: { shape: 'database' } }]);
+      const saved = res.canvas.nodes.find((n) => n.id === 's-conv') as any;
+      assert.strictEqual(saved.shape, 'database');
+      assert.strictEqual(saved.text, 'Keep me');
+      assert.strictEqual((loadCanvas(slug).nodes.find((n) => n.id === 's-conv') as any).shape, 'database');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('node-patch shape rejects an unknown kind with the exact contract error', () => {
+    const slug = uniqueId('canvas-patch-shape-bad');
+    const dir = plantCanvas(slug, [shapeNode('s-bad', 'Stable', 'database')]);
+    try {
+      let message = '';
+      try {
+        applyCanvasOps(slug, [{ op: 'node-patch', id: 's-bad', patch: { shape: 'bogus-kind' } }]);
+        assert.fail('expected shape patch to throw');
+      } catch (e: any) {
+        message = e?.message ?? '';
+      }
+      assert.strictEqual(message, SHAPE_KIND_ERROR_CONTRACT);
+      assert.ok(message.startsWith('shape nodes require shape:') && message.includes("'database'"), 'contract error lists database among valid shapes');
+      assert.strictEqual((loadCanvas(slug).nodes.find((n) => n.id === 's-bad') as any).shape, 'database', 'rejected patch persists nothing');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('strict saveCanvas rejects an unknown shape kind with the existing contract message', () => {
+    const slug = uniqueId('canvas-save-shape-bad');
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    try {
+      assert.throws(
+        () => saveCanvas(slug, { nodes: [shapeNode('bad-save', 'Nope', 'hexagon' as unknown as CanvasShapeKind)], edges: [] }),
+        (err: unknown) => (err as Error).message === SHAPE_KIND_ERROR_CONTRACT
+      );
+      assert.strictEqual(fs.existsSync(path.join(dir, 'canvas.json')), false, 'rejected save leaves no canvas file behind');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('node-patch shape on a non-shape node is silently ignored', () => {
+    const slug = uniqueId('canvas-patch-nonshape');
+    const dir = plantCanvas(slug, [node('n-1', 'Note')]);
+    try {
+      const res = applyCanvasOps(slug, [{ op: 'node-patch', id: 'n-1', patch: { shape: 'database' } }]);
+      assert.deepStrictEqual(res.ops, [], 'no node-patch op is broadcast for an ignored shape field');
+      assert.strictEqual('shape' in res.canvas.nodes[0], false, 'note stays a note');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

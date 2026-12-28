@@ -27,7 +27,7 @@ const WORKSPACES_ROOT = process.env.WSD_PROJECTS_DIR || '/workspaces';
 const CANVAS_MIRROR_FILE = 'WSD_CANVAS.md';
 
 export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame' | 'text' | 'image';
-export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond' | 'triangle';
+export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond' | 'triangle' | 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor';
 export type CanvasColor = 'yellow' | 'blue' | 'red' | 'green';
 export type CanvasTextAlign = 'left' | 'center' | 'right';
 
@@ -56,6 +56,7 @@ export interface CanvasShapeNode extends CanvasNodeBase {
   type: 'shape';
   shape: CanvasShapeKind;
   align?: CanvasTextAlign;
+  fontSize?: number;
 }
 
 export interface CanvasFrameNode extends CanvasNodeBase {
@@ -136,6 +137,7 @@ export interface CanvasNodePatch {
   fontSize?: number;
   textAlign?: CanvasTextAlign;
   align?: CanvasTextAlign;
+  shape?: CanvasShapeKind;
   alt?: string | null;
   /** null clears the parent; a string reparents to that frame id. */
   parent?: string | null;
@@ -158,7 +160,8 @@ export interface ApplyCanvasOpsResult {
 }
 
 const COLORS: CanvasColor[] = ['yellow', 'blue', 'red', 'green'];
-const SHAPES: CanvasShapeKind[] = ['rect', 'ellipse', 'diamond', 'triangle'];
+const SHAPES: CanvasShapeKind[] = ['rect', 'ellipse', 'diamond', 'triangle', 'database', 'server', 'cloud', 'api', 'queue', 'document', 'actor'];
+const SHAPE_KIND_ERROR = "shape nodes require shape: 'rect' | 'ellipse' | 'diamond' | 'triangle' | 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor'";
 const ALIGNS: CanvasTextAlign[] = ['left', 'center', 'right'];
 
 function canvasFile(slug: unknown): string {
@@ -354,11 +357,11 @@ function normalizeNode(raw: unknown, strict: boolean): CanvasNode | null {
   if (type === 'shape') {
     const shape = r.shape;
     if (!SHAPES.includes(shape as CanvasShapeKind)) {
-      if (strict) throw new Error("shape nodes require shape: 'rect' | 'ellipse' | 'diamond' | 'triangle'");
-      return { ...base, type: 'shape', shape: 'rect' };
+      if (strict) throw new Error(SHAPE_KIND_ERROR);
+      return { ...base, type: 'shape', shape: 'rect', ...(fontSize !== undefined ? { fontSize } : {}) };
     }
     const shapeAlign = normalizeAlign(r.align, strict);
-    return { ...base, type: 'shape', shape: shape as CanvasShapeKind, ...(shapeAlign ? { align: shapeAlign } : {}) };
+    return { ...base, type: 'shape', shape: shape as CanvasShapeKind, ...(shapeAlign ? { align: shapeAlign } : {}), ...(fontSize !== undefined ? { fontSize } : {}) };
   }
   if (type === 'text') {
     return {
@@ -674,7 +677,7 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ApplyCanvasOpsRe
             applied.done = target.done;
           }
           const fontSize = normalizeFontSize(p.fontSize);
-          if (fontSize !== undefined && (target.type === 'note' || target.type === 'card' || target.type === 'text')) {
+          if (fontSize !== undefined && (target.type === 'note' || target.type === 'card' || target.type === 'text' || target.type === 'shape')) {
             target.fontSize = fontSize;
             applied.fontSize = fontSize;
           }
@@ -685,6 +688,11 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ApplyCanvasOpsRe
           if (p.align !== undefined && target.type === 'shape') {
             target.align = normalizeAlign(p.align, true);
             applied.align = target.align;
+          }
+          if (p.shape !== undefined && target.type === 'shape') {
+            if (!SHAPES.includes(p.shape as CanvasShapeKind)) throw new Error(SHAPE_KIND_ERROR);
+            target.shape = p.shape as CanvasShapeKind;
+            applied.shape = target.shape;
           }
           if (p.alt !== undefined && target.type === 'image') {
             const alt = typeof p.alt === 'string' ? stripControlChars(p.alt).trim().slice(0, MAX_IMAGE_ALT) : '';

@@ -42,8 +42,15 @@ const isCanvasColor = (value: unknown): value is CanvasColor =>
 const isCanvasTextAlign = (value: unknown): value is CanvasTextAlign =>
   value === 'left' || value === 'center' || value === 'right';
 
+/** Mirrors `CanvasShapeKind` in api.ts (type-only there; ProjectCanvas'
+ *  SHAPE_KINDS is component-local and importing it would cycle). */
+const CANVAS_SHAPE_KINDS: CanvasShapeKind[] = [
+  'rect', 'ellipse', 'diamond', 'triangle',
+  'database', 'server', 'cloud', 'api', 'queue', 'document', 'actor',
+];
+
 const isCanvasShapeKind = (value: unknown): value is CanvasShapeKind =>
-  value === 'rect' || value === 'ellipse' || value === 'diamond';
+  typeof value === 'string' && (CANVAS_SHAPE_KINDS as string[]).includes(value);
 
 const parseCanvasNode = (value: unknown): CanvasNode | null => {
   if (!isRecord(value)) return null;
@@ -112,6 +119,10 @@ const parseCanvasNodePatch = (value: unknown): CanvasNodePatch | null => {
   if (value.align !== undefined) {
     if (!isCanvasTextAlign(value.align)) return null;
     patch.align = value.align;
+  }
+  if (value.shape !== undefined) {
+    if (!isCanvasShapeKind(value.shape)) return null;
+    patch.shape = value.shape;
   }
   if (value.parent !== undefined) {
     if (value.parent !== null && typeof value.parent !== 'string') return null;

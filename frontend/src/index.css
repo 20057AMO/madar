@@ -4167,6 +4167,13 @@ iframe[data-kbd-focus] {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
+@media (hover: none) and (pointer: coarse) {
+  .cn-selbar .cn-format-select { height: 44px; min-width: 76px; font-size: 0.85rem; }
+  .cn-selbar .cn-align-btn { width: 44px; height: 44px; }
+  .cn-selbar .cn-tb-btn { min-width: 44px; min-height: 44px; }
+  .cn-selbar .cn-dot { position: relative; width: 20px; height: 20px; }
+  .cn-selbar .cn-dot::after { content: ''; position: absolute; inset: -12px; }
+}
 .cn-dot {
   width: 14px;
   height: 14px;
@@ -4228,6 +4235,8 @@ iframe[data-kbd-focus] {
   border-radius: 12px;
   padding: 6px;
   min-width: 190px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   box-shadow: 0 10px 34px rgba(0, 0, 0, 0.5);
   animation: dialogIn 0.14s cubic-bezier(0.2, 0.8, 0.3, 1) both;
   display: none;
@@ -4460,9 +4469,56 @@ iframe[data-kbd-focus] {
 .cn-shape-body.cn-shape-ellipse { border-radius: 50%; }
 .cn-shape-body.cn-shape-diamond { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .cn-shape-body.cn-shape-triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.cn-shape-body.cn-shape-database { border-radius: 50% / 11%; }
+.cn-shape-body.cn-shape-database::before {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 22%;
+  border-radius: 50%;
+  background: inherit;
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+}
+.cn-shape-body.cn-shape-server {
+  border-radius: 10px;
+  background-image: repeating-linear-gradient(to bottom, transparent 0, transparent calc(33.33% - 2px), rgba(0, 0, 0, 0.3) calc(33.33% - 2px), rgba(0, 0, 0, 0.3) 33.33%);
+}
+.cn-shape-body.cn-shape-cloud { border-radius: 999px; }
+.cn-shape-body.cn-shape-cloud::before,
+.cn-shape-body.cn-shape-cloud::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  background: inherit;
+}
+.cn-shape-body.cn-shape-cloud::before { width: 46%; aspect-ratio: 1; left: 14%; top: -16%; }
+.cn-shape-body.cn-shape-cloud::after { width: 34%; aspect-ratio: 1; right: 10%; top: -8%; }
+.cn-shape-body.cn-shape-api { clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%); }
+.cn-shape-body.cn-shape-queue { clip-path: polygon(18% 0, 100% 0, 82% 100%, 0 100%); }
+.cn-shape-body.cn-shape-document {
+  clip-path: polygon(0 0, 100% 0, 100% 88%, 87% 96%, 75% 89%, 62% 97%, 50% 90%, 37% 96%, 25% 89%, 12% 96%, 0 89%);
+}
+.cn-shape-body.cn-shape-actor { border-radius: 20px; }
+.cn-actor-mark {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: var(--text-3);
+  opacity: 0.35;
+}
 .cn-node.cn-shape-kind .cn-text { position: relative; }
 .cn-shape-diamond .cn-text { padding-top: 24%; padding-inline: 16%; }
 .cn-shape-triangle .cn-text { padding-top: 32%; padding-inline: 20%; }
+.cn-shape-database .cn-text { padding-top: 20%; padding-inline: 14%; }
+.cn-shape-server .cn-text { padding-inline: 10%; }
+.cn-shape-cloud .cn-text { padding-top: 24%; padding-inline: 18%; }
+.cn-shape-api .cn-text { padding-top: 8%; padding-inline: 22%; }
+.cn-shape-queue .cn-text { padding-inline: 18%; }
+.cn-shape-document .cn-text { padding-inline: 12%; padding-bottom: 12%; }
+.cn-shape-actor .cn-text { padding-inline: 12%; }
 .cn-minimap-node.cn-minimap-image { fill: var(--text-3); stroke: var(--border-2); }
 
 .cn-text {

@@ -43,6 +43,12 @@ import {
   Frame,
   Type,
   Image as ImageIcon,
+  Database,
+  Server,
+  Cloud,
+  Braces,
+  FileText,
+  User,
 } from 'lucide-preact';
 import {
   getProjectCanvas,
@@ -94,6 +100,22 @@ const NUDGE_FINE = 4;
 const NUDGE_COARSE = 20;
 
 const COLORS: CanvasColor[] = ['yellow', 'blue', 'red', 'green'];
+
+/** Every shape kind, in menu order — add-menu, ctx conversion and the
+ *  empty-canvas ctx create group all iterate this one list. */
+const SHAPE_KINDS: { kind: CanvasShapeKind; Icon: typeof Square; labelKey: string }[] = [
+  { kind: 'rect', Icon: Square, labelKey: 'canvas.shapeRect' },
+  { kind: 'ellipse', Icon: Circle, labelKey: 'canvas.shapeEllipse' },
+  { kind: 'diamond', Icon: Diamond, labelKey: 'canvas.shapeDiamond' },
+  { kind: 'triangle', Icon: Triangle, labelKey: 'canvas.shapeTriangle' },
+  { kind: 'database', Icon: Database, labelKey: 'canvas.shapeDatabase' },
+  { kind: 'server', Icon: Server, labelKey: 'canvas.shapeServer' },
+  { kind: 'cloud', Icon: Cloud, labelKey: 'canvas.shapeCloud' },
+  { kind: 'api', Icon: Braces, labelKey: 'canvas.shapeApi' },
+  { kind: 'queue', Icon: Rows3, labelKey: 'canvas.shapeQueue' },
+  { kind: 'document', Icon: FileText, labelKey: 'canvas.shapeDocument' },
+  { kind: 'actor', Icon: User, labelKey: 'canvas.shapeActor' },
+];
 
 /** PNG export ink palette (fixed hex — CSS vars can't be read offscreen). */
 const EXPORT_COLORS: Record<CanvasColor, string> = {
@@ -164,6 +186,7 @@ function diffDocs(prev: ProjectCanvas, next: ProjectCanvas): CanvasOp[] {
     if (before.fontSize !== n.fontSize) patch.fontSize = n.fontSize;
     if (before.textAlign !== n.textAlign) patch.textAlign = n.textAlign;
     if (before.align !== n.align) patch.align = n.align;
+    if (before.shape !== n.shape) patch.shape = n.shape;
     if (before.alt !== n.alt) patch.alt = n.alt;
     if (before.parent !== n.parent) patch.parent = n.parent ?? null;
     if (Object.keys(patch).length) ops.push({ op: 'node-patch', id: n.id, patch });
@@ -346,7 +369,7 @@ function clamp(v: number, lo: number, hi: number): number {
 
 const CLIPBOARD_IMAGE_SRC_RE = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=\r\n]+)$/;
 const CLIPBOARD_B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const CLIPBOARD_SHAPES: CanvasShapeKind[] = ['rect', 'ellipse', 'diamond', 'triangle'];
+const CLIPBOARD_SHAPES: CanvasShapeKind[] = SHAPE_KINDS.map((s) => s.kind);
 
 function isClipboardImageSrc(v: unknown): v is string {
   if (typeof v !== 'string' || v.length === 0 || v.length > CANVAS_IMAGE_MAX_DATA_URL_LEN) return false;
@@ -414,7 +437,7 @@ function sanitizeClipboardPayload(nodes: unknown, edges: unknown): { nodes: Canv
     if (type === 'shape') {
       const shape: CanvasShapeKind = CLIPBOARD_SHAPES.includes(r.shape as CanvasShapeKind) ? (r.shape as CanvasShapeKind) : 'rect';
       const align = r.align === 'left' || r.align === 'center' || r.align === 'right' ? r.align : undefined;
-      clean.push({ ...base, text, color, shape, ...(align ? { align } : {}) });
+      clean.push({ ...base, text, color, shape, ...(align ? { align } : {}), ...(fontSize !== undefined ? { fontSize } : {}) });
     } else if (type === 'frame') {
       clean.push({ ...base, text, color });
     } else if (type === 'text') {
@@ -785,12 +808,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     if (!d || !dirtyRef.current) return;
     dirtyRef.current = false;
     setSaveState('saving');
-    const baseDoc = baseDocRef.current ? (JSON.parse(baseDocRef.current) as ProjectCanvas) : null;
-    const shapeChanged = !!baseDoc && baseDoc.nodes.some((n) => {
-      const cur = d.nodes.find((m) => m.id === n.id);
-      return cur && cur.shape !== n.shape;
-    });
-    if (!liveOpsRef.current || shapeChanged) {
+    if (!liveOpsRef.current) {
       opsQueueRef.current = [];
       // Legacy whole-document path (also the first-save snapshot upload).
       saveProjectCanvas(slugRef.current, d)
@@ -1052,7 +1070,13 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     if (!current || !ids.size) return;
     const applyTo = (node: CanvasNode): CanvasNode => {
       if (node.type === 'image' || node.type === 'frame') return node;
-      if (node.type === 'shape') return patch.textAlign !== undefined ? { ...node, align: patch.textAlign } : node;
+      if (node.type === 'shape') {
+        return {
+          ...node,
+          ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
+          ...(patch.textAlign !== undefined ? { align: patch.textAlign } : {}),
+        };
+      }
       return { ...node, ...patch };
     };
     const changesSelection = current.nodes.some((node) => {
@@ -1113,7 +1137,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     setEditing(id);
     setMenuOpen(false);
     if (type === 'shape') {
-      const shapeKey = node.shape === 'ellipse' ? 'canvas.shapeEllipse' : node.shape === 'diamond' ? 'canvas.shapeDiamond' : node.shape === 'triangle' ? 'canvas.shapeTriangle' : 'canvas.shapeRect';
+      const shapeKey = SHAPE_KINDS.find((s) => s.kind === node.shape)?.labelKey ?? 'canvas.shapeRect';
       setNotice(t('canvas.statusShapeAdded', { shape: t(shapeKey) }));
     } else if (type === 'frame') setNotice(t('canvas.statusFrameAdded'));
     else if (type === 'text') setNotice(t('canvas.statusTextAdded'));
@@ -1802,7 +1826,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
         return;
       }
       if (readOnly) return;
-      if (e.key === ' ') {
+      if (e.key === ' ' && !meta && !e.altKey && !target.closest?.('.cn-empty')) {
         e.preventDefault();
         setSpaceHeld(true);
         return;
@@ -2394,14 +2418,103 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       const x = n.x + ox;
       const y = n.y + oy;
       ctx.beginPath();
-      ctx.moveTo(x + R, y);
-      ctx.arcTo(x + n.w, y, x + n.w, y + n.h, R);
-      ctx.arcTo(x + n.w, y + n.h, x, y + n.h, R);
-      ctx.arcTo(x, y + n.h, x, y, R);
-      ctx.arcTo(x, y, x + n.w, y, R);
-      ctx.closePath();
+      if (n.type === 'shape') {
+        const cx = x + n.w / 2;
+        const cy = y + n.h / 2;
+        switch (n.shape) {
+          case 'ellipse':
+            ctx.ellipse(cx, cy, n.w / 2, n.h / 2, 0, 0, Math.PI * 2);
+            break;
+          case 'diamond':
+            ctx.moveTo(cx, y);
+            ctx.lineTo(x + n.w, cy);
+            ctx.lineTo(cx, y + n.h);
+            ctx.lineTo(x, cy);
+            break;
+          case 'triangle':
+            ctx.moveTo(cx, y);
+            ctx.lineTo(x + n.w, y + n.h);
+            ctx.lineTo(x, y + n.h);
+            break;
+          case 'database': {
+            const ry = Math.min(12, n.h * 0.12);
+            ctx.moveTo(x, y + ry);
+            ctx.ellipse(cx, y + ry, n.w / 2, ry, 0, Math.PI, Math.PI * 2);
+            ctx.lineTo(x + n.w, y + n.h - ry);
+            ctx.ellipse(cx, y + n.h - ry, n.w / 2, ry, 0, 0, Math.PI);
+            break;
+          }
+          case 'cloud': {
+            const u = Math.min(n.w, n.h);
+            ctx.rect(x, y + n.h * 0.35, n.w, n.h * 0.65);
+            ctx.moveTo(x + n.w * 0.32 + u * 0.34, y + n.h * 0.45);
+            ctx.arc(x + n.w * 0.32, y + n.h * 0.45, u * 0.34, 0, Math.PI * 2);
+            ctx.moveTo(x + n.w * 0.55 + u * 0.42, y + n.h * 0.28);
+            ctx.arc(x + n.w * 0.55, y + n.h * 0.28, u * 0.42, 0, Math.PI * 2);
+            ctx.moveTo(x + n.w * 0.78 + u * 0.28, y + n.h * 0.5);
+            ctx.arc(x + n.w * 0.78, y + n.h * 0.5, u * 0.28, 0, Math.PI * 2);
+            break;
+          }
+          case 'api':
+            ctx.moveTo(x + n.w * 0.25, y);
+            ctx.lineTo(x + n.w * 0.75, y);
+            ctx.lineTo(x + n.w, cy);
+            ctx.lineTo(x + n.w * 0.75, y + n.h);
+            ctx.lineTo(x + n.w * 0.25, y + n.h);
+            ctx.lineTo(x, cy);
+            break;
+          case 'queue':
+            ctx.moveTo(x + n.w * 0.18, y);
+            ctx.lineTo(x + n.w, y);
+            ctx.lineTo(x + n.w * 0.82, y + n.h);
+            ctx.lineTo(x, y + n.h);
+            break;
+          case 'document': {
+            const by = y + n.h * 0.88;
+            ctx.moveTo(x, y);
+            ctx.lineTo(x + n.w, y);
+            ctx.lineTo(x + n.w, by);
+            ctx.quadraticCurveTo(x + n.w * 0.75, y + n.h, x + n.w * 0.5, by);
+            ctx.quadraticCurveTo(x + n.w * 0.25, y + n.h * 0.76, x, by);
+            break;
+          }
+          case 'actor': {
+            const u = Math.min(n.w, n.h);
+            ctx.moveTo(cx + u * 0.16, y + n.h * 0.3);
+            ctx.arc(cx, y + n.h * 0.3, u * 0.16, 0, Math.PI * 2);
+            ctx.moveTo(cx - n.w * 0.32, y + n.h * 0.78);
+            ctx.ellipse(cx, y + n.h * 0.78, n.w * 0.32, u * 0.24, 0, Math.PI, 0, true);
+            break;
+          }
+          default:
+            ctx.moveTo(x + R, y);
+            ctx.arcTo(x + n.w, y, x + n.w, y + n.h, R);
+            ctx.arcTo(x + n.w, y + n.h, x, y + n.h, R);
+            ctx.arcTo(x, y + n.h, x, y, R);
+            ctx.arcTo(x, y, x + n.w, y, R);
+            break;
+        }
+        ctx.closePath();
+      } else {
+        ctx.moveTo(x + R, y);
+        ctx.arcTo(x + n.w, y, x + n.w, y + n.h, R);
+        ctx.arcTo(x + n.w, y + n.h, x, y + n.h, R);
+        ctx.arcTo(x, y + n.h, x, y, R);
+        ctx.arcTo(x, y, x + n.w, y, R);
+        ctx.closePath();
+      }
       ctx.fillStyle = EXPORT_COLORS[n.color ?? 'yellow'] ?? EXPORT_COLORS.yellow;
       ctx.fill();
+      if (n.type === 'shape' && n.shape === 'server') {
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.3)';
+        ctx.lineWidth = 1.5;
+        for (const fy of [1 / 3, 2 / 3]) {
+          ctx.beginPath();
+          ctx.moveTo(x, y + n.h * fy);
+          ctx.lineTo(x + n.w, y + n.h * fy);
+          ctx.stroke();
+        }
+      }
       if (n.type === 'image') {
         const img = loadedImages.get(n.id);
         if (img) {
@@ -2505,7 +2618,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const selected = selNode ? (doc?.nodes.find((n) => n.id === selNode) ?? null) : null;
   const selectedNodeIds = new Set(selNodes);
   const selectedNodes = doc?.nodes.filter((node) => selectedNodeIds.has(node.id)) ?? [];
-  const selectedFontSize = selectedNodes.length && selectedNodes.every((node) => node.type === 'note' || node.type === 'card' || node.type === 'text') && selectedNodes.every((node) => (node.fontSize ?? 13) === (selectedNodes[0].fontSize ?? 13))
+  const selectedFontSize = selectedNodes.length && selectedNodes.every((node) => node.type === 'note' || node.type === 'card' || node.type === 'text' || node.type === 'shape') && selectedNodes.every((node) => (node.fontSize ?? 13) === (selectedNodes[0].fontSize ?? 13))
     ? selectedNodes[0].fontSize ?? 13
     : null;
   const effectiveAlign = (node: CanvasNode) => (node.type === 'shape' ? node.align ?? node.textAlign : node.textAlign) ?? (document.documentElement.dir === 'rtl' ? 'right' : 'left');
@@ -2971,7 +3084,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
             </>
           ) : (
             <>
-          {selected.type !== 'shape' && selected.type !== 'frame' && (
+          {selected.type !== 'frame' && (
           <select
             class="cn-format-select"
             aria-label={t('canvas.fontSize')}
@@ -2985,6 +3098,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
             {CANVAS_FONT_SIZES.map((size) => <option key={size} value={size}>{size}px</option>)}
           </select>
           )}
+          {selected.type !== 'frame' && (
           <div class="cn-text-align" role="group" aria-label={t('canvas.textAlignment')}>
             {([
               { align: 'left', Icon: TextAlignStart, label: t('canvas.alignLeft') },
@@ -3004,6 +3118,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
               </button>
             ))}
           </div>
+          )}
           {selected.type !== 'text' && (
             <>
               <span class="cn-sel-sep" />
@@ -3119,18 +3234,11 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.imagePickAria')} disabled={imageReadBusy} onClick={pickImage}>
               <ImageIcon width={15} height={15} /> {t('canvas.addImage')}
             </button>
-            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.shapeRect')} onClick={() => addNode('shape', undefined, 'rect')}>
-              <Square width={15} height={15} /> {t('canvas.shapeRect')}
-            </button>
-            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.shapeEllipse')} onClick={() => addNode('shape', undefined, 'ellipse')}>
-              <Circle width={15} height={15} /> {t('canvas.shapeEllipse')}
-            </button>
-            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.shapeDiamond')} onClick={() => addNode('shape', undefined, 'diamond')}>
-              <Diamond width={15} height={15} /> {t('canvas.shapeDiamond')}
-            </button>
-            <button class="cn-add-item" role="menuitem" aria-label={t('canvas.shapeTriangle')} onClick={() => addNode('shape', undefined, 'triangle')}>
-              <Triangle width={15} height={15} /> {t('canvas.shapeTriangle')}
-            </button>
+            {SHAPE_KINDS.map(({ kind, Icon, labelKey }) => (
+              <button key={kind} class="cn-add-item" role="menuitem" aria-label={t(labelKey)} onClick={() => addNode('shape', undefined, kind)}>
+                <Icon width={15} height={15} /> {t(labelKey)}
+              </button>
+            ))}
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addFrame')} onClick={() => addNode('frame')}>
               <Frame width={15} height={15} /> {t('canvas.addFrame')}
             </button>
@@ -3217,18 +3325,11 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                     <>
                       <span class="cn-ctx-sep" />
                       <span class="cn-ctx-label">{t('canvas.addShape')}</span>
-                      <button class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === 'rect' ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: 'rect' }); closeCtxMenu(true); }}>
-                        <Square width={14} height={14} /> {t('canvas.shapeRect')}
-                      </button>
-                      <button class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === 'ellipse' ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: 'ellipse' }); closeCtxMenu(true); }}>
-                        <Circle width={14} height={14} /> {t('canvas.shapeEllipse')}
-                      </button>
-                      <button class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === 'diamond' ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: 'diamond' }); closeCtxMenu(true); }}>
-                        <Diamond width={14} height={14} /> {t('canvas.shapeDiamond')}
-                      </button>
-                      <button class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === 'triangle' ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: 'triangle' }); closeCtxMenu(true); }}>
-                        <Triangle width={14} height={14} /> {t('canvas.shapeTriangle')}
-                      </button>
+                      {SHAPE_KINDS.map(({ kind, Icon, labelKey }) => (
+                        <button key={kind} class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === kind ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: kind }); closeCtxMenu(true); }}>
+                          <Icon width={14} height={14} /> {t(labelKey)}
+                        </button>
+                      ))}
                     </>
                   )}
                   {doc?.sections?.length ? (
@@ -3279,26 +3380,11 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                   <ImageIcon width={14} height={14} /> {t('canvas.addImage')}
                 </button>
               )}
-              {!readOnly && (
-                <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.shapeRect')} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), 'rect'); closeCtxMenu(); }}>
-                  <Square width={14} height={14} /> {t('canvas.shapeRect')}
+              {!readOnly && SHAPE_KINDS.map(({ kind, Icon, labelKey }) => (
+                <button key={kind} class="cn-ctx-item" role="menuitem" aria-label={t(labelKey)} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), kind); closeCtxMenu(); }}>
+                  <Icon width={14} height={14} /> {t(labelKey)}
                 </button>
-              )}
-              {!readOnly && (
-                <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.shapeEllipse')} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), 'ellipse'); closeCtxMenu(); }}>
-                  <Circle width={14} height={14} /> {t('canvas.shapeEllipse')}
-                </button>
-              )}
-              {!readOnly && (
-                <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.shapeDiamond')} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), 'diamond'); closeCtxMenu(); }}>
-                  <Diamond width={14} height={14} /> {t('canvas.shapeDiamond')}
-                </button>
-              )}
-              {!readOnly && (
-                <button class="cn-ctx-item" role="menuitem" aria-label={t('canvas.shapeTriangle')} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), 'triangle'); closeCtxMenu(); }}>
-                  <Triangle width={14} height={14} /> {t('canvas.shapeTriangle')}
-                </button>
-              )}
+              ))}
               {!readOnly && (
                 <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('frame', worldFromClient(ctxMenu.x, ctxMenu.y)); closeCtxMenu(); }}>
                   <Frame width={14} height={14} /> {t('canvas.addFrame')}
@@ -3379,6 +3465,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                 )}
                 {n.type === 'shape' && n.shape && n.shape !== 'rect' && (
                   <div class={`cn-shape-body cn-shape-${n.shape}`} aria-hidden="true" />
+                )}
+                {n.type === 'shape' && n.shape === 'actor' && (
+                  <div class="cn-actor-mark" aria-hidden="true"><User width={72} height={72} /></div>
                 )}
                 {n.type === 'image' ? (
                   <img class="cn-image" src={n.src} alt={n.alt ?? ''} draggable={false} />

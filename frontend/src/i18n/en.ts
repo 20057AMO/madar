@@ -770,6 +770,13 @@ export const en = {
     shapeEllipse: 'Ellipse',
     shapeDiamond: 'Diamond',
     shapeTriangle: 'Triangle',
+    shapeDatabase: 'Database',
+    shapeServer: 'Server',
+    shapeCloud: 'Cloud',
+    shapeApi: 'API',
+    shapeQueue: 'Queue',
+    shapeDocument: 'Document',
+    shapeActor: 'User',
     seedFromNotes: 'Seed from notes',
     // Connect mode
     connecting: 'Click the target node to connect',

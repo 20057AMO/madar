@@ -930,7 +930,7 @@ export const deleteReviewComment = (slug: string, threadId: string, commentId: s
 
 // ── Project canvas (visual planning) ────────────────────────────────────
 export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame' | 'text' | 'image';
-export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond' | 'triangle';
+export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond' | 'triangle' | 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor';
 export type CanvasColor = 'yellow' | 'blue' | 'red' | 'green';
 export type CanvasTextAlign = 'left' | 'center' | 'right';
 
@@ -957,6 +957,7 @@ export interface CanvasShapeNode extends CanvasContentNodeBase {
   type: 'shape';
   shape: CanvasShapeKind;
   align?: CanvasTextAlign;
+  fontSize?: number;
 }
 export interface CanvasFrameNode extends CanvasContentNodeBase {
   type: 'frame';
@@ -1034,6 +1035,7 @@ export interface CanvasNodePatch {
   fontSize?: number;
   textAlign?: CanvasTextAlign;
   align?: CanvasTextAlign;
+  shape?: CanvasShapeKind;
   alt?: string;
   parent?: string | null;
 }

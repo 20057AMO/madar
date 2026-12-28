@@ -1401,3 +1401,192 @@ test('canvas FAB order places Image after Text', async ({ page }, testInfo) => {
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }
 });
+
+test('canvas programmer shapes create and persist database, cloud and actor nodes', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-progshapes-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    const shapes = [
+      { menu: 'Database', kind: 'database', text: 'Primary store' },
+      { menu: 'Cloud', kind: 'cloud', text: 'Edge cloud' },
+      { menu: 'User', kind: 'actor', text: 'App user' },
+    ];
+    for (const { menu, kind, text } of shapes) {
+      await pickFromAddMenuByFabId(page, menu);
+      const editor = page.locator('.cn-editor');
+      await expect(editor).toBeVisible();
+      await editor.fill(text);
+      await editor.press('Enter');
+      await expect.poll(async () => {
+        const canvas = await readCanvasDoc(slug, headers);
+        return canvas.nodes.find((entry: { type: string; shape?: string }) => entry.type === 'shape' && entry.shape === kind)?.text ?? null;
+      }).toBe(text);
+      await expect(page.locator(`.cn-node.cn-shape-${kind} .cn-shape-body.cn-shape-${kind}`)).toHaveCount(1);
+    }
+
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    for (const { kind, text } of shapes) {
+      await expect(page.locator(`.cn-node.cn-shape-${kind} .cn-text`)).toHaveText(text);
+    }
+    const persisted = await readCanvasDoc(slug, headers);
+    expect(persisted.nodes.map((entry: { shape?: string }) => entry.shape)).toEqual(['database', 'cloud', 'actor']);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas selection bar sets shape fontSize and alignment via align', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-shapefont-${testInfo.retry}`, [
+    { id: 'fmt-db', type: 'shape', shape: 'database', text: 'Formatted shape', x: 40, y: 80, w: 160, h: 120, color: 'yellow', align: 'center' },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+    const node = page.locator('.cn-node[data-id="fmt-db"]');
+    await expect(node).toBeVisible();
+    await node.click();
+
+    const fontSize = page.getByRole('combobox', { name: 'Text size' });
+    await expect(fontSize).toBeVisible();
+    await fontSize.selectOption('24');
+    await page.getByRole('button', { name: 'Align text right' }).click();
+
+    await expect(node).toHaveCSS('font-size', '24px');
+    await expect(node).toHaveCSS('text-align', 'right');
+    await expect(page.getByRole('button', { name: 'Align text right' })).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const saved = canvas.nodes.find((entry: { id: string }) => entry.id === 'fmt-db');
+      return saved ? { fontSize: saved.fontSize, align: saved.align, textAlign: saved.textAlign ?? null } : null;
+    }).toEqual({ fontSize: 24, align: 'right', textAlign: null });
+
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    await expect(node).toHaveCSS('font-size', '24px');
+    await expect(node).toHaveCSS('text-align', 'right');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas shape kind converts rect to database via context menu and keeps its text', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-todb-${testInfo.retry}`, [
+    { id: 'conv-rect', type: 'shape', shape: 'rect', text: 'Keep this label', x: 40, y: 80, w: 160, h: 120, color: 'blue' },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+    const node = page.locator('.cn-node[data-id="conv-rect"]');
+    await expect(node).toBeVisible();
+
+    await node.click({ button: 'right' });
+    const ctxMenu = page.getByRole('menu', { name: 'Canvas menu' });
+    await expect(ctxMenu).toBeVisible();
+    await ctxMenu.getByRole('menuitem', { name: 'Database' }).click();
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const saved = canvas.nodes.find((entry: { id: string }) => entry.id === 'conv-rect');
+      return saved ? { shape: saved.shape, text: saved.text } : null;
+    }).toEqual({ shape: 'database', text: 'Keep this label' });
+    await expect(node).toHaveClass(/cn-shape-database/);
+    await expect(node.locator('.cn-shape-body.cn-shape-database')).toHaveCount(1);
+
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    await expect(node).toHaveClass(/cn-shape-database/);
+    await expect(node.locator('.cn-text')).toHaveText('Keep this label');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas full programmer journey creates, formats, converts and reloads shape nodes', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-journey-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    const board = page.locator('.cn-board');
+    await expect(page.locator('.cn-empty')).toBeVisible();
+
+    // Empty board -> dblclick creates a note -> type -> Esc commits.
+    await page.locator('.cn-empty').dblclick();
+    const noteEditor = page.locator('.cn-editor');
+    await expect(noteEditor).toBeVisible();
+    await noteEditor.fill('Kickoff note');
+    await noteEditor.press('Escape');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const note = canvas.nodes.find((entry: { type: string }) => entry.type === 'note');
+      return note ? { type: note.type, text: note.text } : null;
+    }).toEqual({ type: 'note', text: 'Kickoff note' });
+
+    // Select the committed note and change its font size via the selbar.
+    const noteNode = page.locator('.cn-node.note').first();
+    await noteNode.click();
+    const fontSize = page.getByRole('combobox', { name: 'Text size' });
+    await expect(fontSize).toBeVisible();
+    await fontSize.selectOption('24');
+    await expect(noteNode).toHaveCSS('font-size', '24px');
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.find((entry: { type: string }) => entry.type === 'note')?.fontSize ?? null;
+    }).toBe(24);
+
+    // Right-click an empty board point -> create a database shape at cursor -> type in it.
+    const point = await boardPoint(page, 760, 160);
+    await page.mouse.click(point.client.x, point.client.y, { button: 'right' });
+    const ctxMenu = page.getByRole('menu', { name: 'Canvas menu' });
+    await expect(ctxMenu).toBeVisible();
+    await ctxMenu.getByRole('menuitem', { name: 'Database' }).click();
+
+    const shapeEditor = page.locator('.cn-editor');
+    await expect(shapeEditor).toBeVisible();
+    await shapeEditor.fill('Orders DB');
+    await shapeEditor.press('Enter');
+
+    let dbId: string | null = null;
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const shape = canvas.nodes.find((entry: { type: string; shape?: string }) => entry.type === 'shape' && entry.shape === 'database');
+      dbId = shape?.id ?? null;
+      return shape ? { text: shape.text } : null;
+    }).toEqual({ text: 'Orders DB' });
+    expect(dbId, 'database node id captured').toBeTruthy();
+    const dbNode = page.locator(`.cn-node[data-id="${dbId}"]`);
+    await expect(dbNode).toHaveClass(/cn-shape-database/);
+
+    // Convert the database shape to cloud via the node context menu.
+    await dbNode.click({ button: 'right' });
+    const nodeMenu = page.getByRole('menu', { name: 'Canvas menu' });
+    await expect(nodeMenu).toBeVisible();
+    await nodeMenu.getByRole('menuitem', { name: 'Cloud' }).click();
+    await expect(dbNode).toHaveClass(/cn-shape-cloud/);
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const shape = canvas.nodes.find((entry: { id: string }) => entry.id === dbId);
+      return shape ? { shape: shape.shape, text: shape.text } : null;
+    }).toEqual({ shape: 'cloud', text: 'Orders DB' });
+
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const note = canvas.nodes.find((entry: { type: string }) => entry.type === 'note');
+      const shape = canvas.nodes.find((entry: { id: string }) => entry.id === dbId);
+      return note && shape
+        ? { note: { text: note.text, fontSize: note.fontSize }, shape: { shape: shape.shape, text: shape.text } }
+        : null;
+    }).toEqual({
+      note: { text: 'Kickoff note', fontSize: 24 },
+      shape: { shape: 'cloud', text: 'Orders DB' },
+    });
+    await expect(page.locator('.cn-node.note .cn-text')).toHaveText('Kickoff note');
+    await expect(dbNode.locator('.cn-text')).toHaveText('Orders DB');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
