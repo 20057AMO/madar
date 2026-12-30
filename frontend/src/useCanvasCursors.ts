@@ -45,7 +45,7 @@ const isCanvasTextAlign = (value: unknown): value is CanvasTextAlign =>
 /** Mirrors `CanvasShapeKind` in api.ts (type-only there; ProjectCanvas'
  *  SHAPE_KINDS is component-local and importing it would cycle). */
 const CANVAS_SHAPE_KINDS: CanvasShapeKind[] = [
-  'rect', 'ellipse', 'diamond', 'triangle',
+  'rect',
   'database', 'server', 'cloud', 'api', 'queue', 'document', 'actor',
 ];
 
@@ -135,9 +135,12 @@ const parseCanvasNodePatch = (value: unknown): CanvasNodePatch | null => {
 const parseCanvasEdge = (value: unknown): CanvasEdge | null => {
   if (!isRecord(value)) return null;
   if (typeof value.id !== 'string' || typeof value.from !== 'string' || typeof value.to !== 'string') return null;
+  if (!/^[a-zA-Z0-9_-]{1,48}$/.test(value.id)) return null;
   if (value.label !== undefined && typeof value.label !== 'string') return null;
+  if (value.labelSize !== undefined && !isFiniteNumber(value.labelSize)) return null;
   const edge: CanvasEdge = { id: value.id, from: value.from, to: value.to };
   if (typeof value.label === 'string') edge.label = value.label;
+  if (isFiniteNumber(value.labelSize)) edge.labelSize = Math.min(36, Math.max(10, Math.round(value.labelSize)));
   return edge;
 };
 
@@ -180,13 +183,19 @@ const parseCanvasOps = (value: unknown): CanvasOp[] | null => {
         ops.push({ op: 'edge-add', edge });
         break;
       }
-      case 'edge-patch':
+      case 'edge-patch': {
         if (typeof raw.id !== 'string') return null;
         if (raw.label !== undefined && raw.label !== null && typeof raw.label !== 'string') return null;
-        ops.push(raw.label === undefined
-          ? { op: 'edge-patch', id: raw.id }
-          : { op: 'edge-patch', id: raw.id, label: raw.label });
+        if (raw.labelSize !== undefined && raw.labelSize !== null && !isFiniteNumber(raw.labelSize)) return null;
+        const patch: CanvasOp = raw.labelSize === null
+          ? { op: 'edge-patch', id: raw.id, labelSize: null }
+          : isFiniteNumber(raw.labelSize)
+            ? { op: 'edge-patch', id: raw.id, labelSize: Math.min(36, Math.max(10, Math.round(raw.labelSize))) }
+            : { op: 'edge-patch', id: raw.id };
+        if (typeof raw.label === 'string' || raw.label === null) (patch as { label?: string | null }).label = raw.label;
+        ops.push(patch);
         break;
+      }
       case 'edge-del':
         if (typeof raw.id !== 'string') return null;
         ops.push({ op: 'edge-del', id: raw.id });

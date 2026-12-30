@@ -794,29 +794,29 @@ test('canvas image cap: picking a seventh image shows the cap notice and adds no
   }
 });
 
-test('canvas shape picker creates a triangle that persists with its text', async ({ page }, testInfo) => {
+test('canvas shape picker creates a database shape that persists with its text', async ({ page }, testInfo) => {
   test.setTimeout(90_000);
-  const { slug, token, headers } = await makeCanvasProject(`canvas-triangle-${testInfo.retry}`);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-database-${testInfo.retry}`);
   try {
     await openCanvasTab(page, slug, token);
-    await pickFromAddMenu(page, 'Triangle');
+    await pickFromAddMenu(page, 'Database');
 
     const editor = page.locator('.cn-editor');
     await expect(editor).toBeVisible();
-    await editor.fill('Warning triangle');
+    await editor.fill('Primary DB');
     await editor.press('Enter');
 
     await expect.poll(async () => {
       const canvas = await readCanvasDoc(slug, headers);
-      const node = canvas.nodes.find((entry: { shape?: string }) => entry.shape === 'triangle');
+      const node = canvas.nodes.find((entry: { shape?: string }) => entry.shape === 'database');
       return node ? { type: node.type, text: node.text } : null;
-    }).toEqual({ type: 'shape', text: 'Warning triangle' });
-    await expect(page.locator('.cn-node.cn-shape-triangle')).toHaveCount(1);
-    await expect(page.locator('.cn-node.cn-shape-triangle .cn-shape-body.cn-shape-triangle')).toHaveCount(1);
+    }).toEqual({ type: 'shape', text: 'Primary DB' });
+    await expect(page.locator('.cn-node.cn-shape-database')).toHaveCount(1);
+    await expect(page.locator('.cn-node.cn-shape-database .cn-shape-body.cn-shape-database')).toHaveCount(1);
 
     await page.reload();
     await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
-    await expect(page.locator('.cn-node.cn-shape-triangle .cn-text')).toHaveText('Warning triangle');
+    await expect(page.locator('.cn-node.cn-shape-database .cn-text')).toHaveText('Primary DB');
   } finally {
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }
@@ -825,7 +825,7 @@ test('canvas shape picker creates a triangle that persists with its text', async
 test('canvas clipboard: copying a shape+image+text selection and pasting preserves types and fields (no collapse to note)', async ({ page }, testInfo) => {
   test.setTimeout(90_000);
   const seed = [
-    { id: 'clip-shape', type: 'shape', shape: 'triangle', text: 'Fragile', x: 40, y: 80, w: 160, h: 120, color: 'red' },
+    { id: 'clip-shape', type: 'shape', shape: 'database', text: 'Fragile', x: 40, y: 80, w: 160, h: 120, color: 'red' },
     { id: 'clip-image', type: 'image', src: TINY_PNG_SRC, alt: 'Diagram', x: 320, y: 80, w: 240, h: 160 },
     { id: 'clip-text', type: 'text', text: 'Clipboard heading', x: 640, y: 80, w: 260, h: 64, color: 'blue', fontSize: 20 },
   ];
@@ -852,7 +852,7 @@ test('canvas clipboard: copying a shape+image+text selection and pasting preserv
     const pasted = canvas.nodes.filter((entry: { id: string }) => !entry.id.startsWith('clip-'));
     expect(pasted).toHaveLength(3);
     const pastedShape = pasted.find((entry: any) => entry.type === 'shape');
-    expect(pastedShape?.shape).toBe('triangle');
+    expect(pastedShape?.shape).toBe('database');
     expect(pastedShape?.text).toBe('Fragile');
     const pastedImage = pasted.find((entry: any) => entry.type === 'image');
     expect(pastedImage?.alt).toBe('Diagram');
@@ -860,6 +860,38 @@ test('canvas clipboard: copying a shape+image+text selection and pasting preserv
     const pastedText = pasted.find((entry: any) => entry.type === 'text');
     expect(pastedText?.text).toBe('Clipboard heading');
     expect(pastedText?.fontSize).toBe(20);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas clipboard: old triangle payload coerces to rect on paste (no 400, no collapse)', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-clip-coerce-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+    await page.evaluate(async (payload) => {
+      await navigator.clipboard.writeText(payload);
+    }, JSON.stringify({
+      nodes: [
+        { id: 'old-tri', type: 'shape', shape: 'triangle', text: 'Legacy triangle', x: 40, y: 80, w: 160, h: 120, color: 'red' },
+      ],
+      edges: [],
+    }));
+
+    await page.locator('.canvas-root').click({ position: { x: 16, y: 16 } });
+    await page.keyboard.press('Control+V');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const n = canvas.nodes.find((entry: any) => entry.text === 'Legacy triangle');
+      return n ? { type: n.type, shape: n.shape } : null;
+    }).toEqual({ type: 'shape', shape: 'rect' });
+    const canvas = await readCanvasDoc(slug, headers);
+    const coerced = canvas.nodes.find((entry: any) => entry.text === 'Legacy triangle');
+    expect(coerced?.shape).toBe('rect');
+    expect(coerced?.type).toBe('shape');
   } finally {
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }
@@ -1252,14 +1284,14 @@ test('canvas shape kind converts via context menu', async ({ page, browser }, te
     await nodeEl.click({ button: 'right' });
     const ctxMenu = page.getByRole('menu', { name: 'Canvas menu' });
     await expect(ctxMenu).toBeVisible();
-    await ctxMenu.getByRole('menuitem', { name: 'Triangle' }).click();
+    await ctxMenu.getByRole('menuitem', { name: 'Database' }).click();
 
     await expect.poll(async () => {
       const canvas = await readCanvasDoc(slug, headers);
       const node = canvas.nodes.find((entry: { id: string }) => entry.id === 'seed-rect');
       return node ? { shape: node.shape, text: node.text } : null;
-    }).toEqual({ shape: 'triangle', text: 'Keep this text' });
-    await expect(page.locator('.cn-node[data-id="seed-rect"]')).toHaveClass(/cn-shape-triangle/);
+    }).toEqual({ shape: 'database', text: 'Keep this text' });
+    await expect(page.locator('.cn-node[data-id="seed-rect"]')).toHaveClass(/cn-shape-database/);
 
     // The conversion group is an editor affordance: a read-only viewer gets
     // the node but no shape items in its context menu (and no FAB).
@@ -1290,8 +1322,9 @@ test('canvas shape kind converts via context menu', async ({ page, browser }, te
     await expect(viewerPage.locator('#cn-add-fab')).toHaveCount(0);
     await viewerNode.click({ button: 'right' });
     const viewerMenu = viewerPage.getByRole('menu', { name: 'Canvas menu' });
-    await expect(viewerMenu.getByRole('menuitem', { name: 'Triangle' })).toHaveCount(0);
-    await expect(viewerMenu.getByRole('menuitem', { name: 'Rectangle' })).toHaveCount(0);
+    for (const label of ['Rectangle', 'Ellipse', 'Diamond', 'Triangle']) {
+      await expect(viewerMenu.getByRole('menuitem', { name: label })).toHaveCount(0);
+    }
   } finally {
     if (viewerCtx) await viewerCtx.close().catch(() => undefined);
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
@@ -1338,8 +1371,11 @@ test('canvas empty-board right-click menu creates a frame at cursor', async ({ p
     await page.mouse.click(point.client.x, point.client.y, { button: 'right' });
     const ctxMenu = page.getByRole('menu', { name: 'Canvas menu' });
     await expect(ctxMenu).toBeVisible();
-    // The empty-board menu carries the Frame row plus all four shape rows.
-    for (const item of ['Rectangle', 'Ellipse', 'Diamond', 'Triangle', 'Frame']) {
+    // Classic shape rows are gone; programmer shape rows + Frame remain.
+    for (const item of ['Rectangle', 'Ellipse', 'Diamond', 'Triangle']) {
+      await expect(ctxMenu.getByRole('menuitem', { name: item })).toHaveCount(0);
+    }
+    for (const item of ['Database', 'Server', 'Cloud', 'API', 'Queue', 'Document', 'User', 'Frame']) {
       await expect(ctxMenu.getByRole('menuitem', { name: item })).toBeVisible();
     }
     await ctxMenu.getByRole('menuitem', { name: 'Frame' }).click();
@@ -1944,6 +1980,126 @@ test('canvas live editor grow persists taller height before commit and shows Esc
 
     // Editor still open (no commit happened).
     await expect(editor).toBeVisible();
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas edge: click selects, dblclick inline label edits (Enter/Esc commit), labelSize selbar persists', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const seed = [
+    { id: 'ea', type: 'note', text: 'A', x: 40, y: 80, w: 220, h: 100, color: 'yellow' },
+    { id: 'eb', type: 'note', text: 'B', x: 420, y: 80, w: 220, h: 100, color: 'blue' },
+  ];
+  const { slug, token, headers } = await makeCanvasProject(`canvas-edgeui-${testInfo.retry}`, seed);
+  try {
+    // Seed edge via API (stable, no UI connect flake).
+    const edgeRes = await fetch(`${BASE}/api/projects/${slug}/canvas`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ nodes: seed, edges: [{ id: 'e1', from: 'ea', to: 'eb' }], sections: [] }),
+    });
+    expect(edgeRes.status, 'seed edge').toBe(200);
+
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-node[data-id="ea"]')).toBeVisible();
+    await expect(page.locator('[data-edge-hit="e1"]')).toHaveCount(1);
+
+    // (a) Click edge hit target (midpoint of rendered edge) -> edge selected, selbar edge variant visible.
+    await page.locator('[data-edge-hit="e1"]').click({ force: true });
+    await expect(page.locator('.cn-selbar.cn-selbar-edge')).toBeVisible();
+
+    // (b) dblclick edge -> inline editor visible, type "via API", Enter persists.
+    await page.locator('[data-edge-hit="e1"]').dblclick({ force: true });
+    const inline = page.locator('.cn-edge-inline-editor');
+    await expect(inline).toBeVisible();
+    await inline.fill('via API');
+    await inline.press('Enter');
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.edges.find((e: any) => e.id === 'e1')?.label ?? null;
+    }).toBe('via API');
+
+    // Esc-version: edit again, Esc commits (not revert).
+    await page.locator('[data-edge-hit="e1"]').dblclick({ force: true });
+    await expect(inline).toBeVisible();
+    await inline.fill('Esc commits');
+    await inline.press('Escape');
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.edges.find((e: any) => e.id === 'e1')?.label ?? null;
+    }).toBe('Esc commits');
+
+    // (c) selbar labelSize select change to 20 -> doc edge labelSize===20.
+    await page.locator('[data-edge-hit="e1"]').click({ force: true });
+    const edgeBar = page.locator('.cn-selbar.cn-selbar-edge');
+    await expect(edgeBar).toBeVisible();
+    await edgeBar.getByRole('combobox', { name: 'Text size' }).selectOption('20');
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.edges.find((e: any) => e.id === 'e1')?.labelSize ?? null;
+    }).toBe(20);
+
+    // (d) smoothness smoke: drag connected node by mouse steps; edge endpoint follows during drag.
+    const edgeLine = page.locator('[data-edge-line="e1"]');
+    const dBefore = await edgeLine.getAttribute('d');
+    const nodeA = page.locator('.cn-node[data-id="ea"]');
+    const box = await nodeA.boundingBox();
+    expect(box, 'node A box').not.toBeNull();
+    const start = { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 60, start.y + 40, { steps: 8 });
+    // Mid-drag (pointer still held): edge path d must change while dragging (syncEdgesDuringDrag).
+    // Playwright keeps mouse button down across awaits in the same test, so this reads live DOM mid-drag.
+    await expect.poll(async () => edgeLine.getAttribute('d'), { timeout: 5000 }).not.toBe(dBefore);
+    const dMid = await edgeLine.getAttribute('d');
+    await page.mouse.move(start.x + 120, start.y + 80, { steps: 4 });
+    await page.mouse.up();
+
+    const dAfter = await edgeLine.getAttribute('d');
+    expect(dAfter, 'edge path changed after drag').not.toBe(dBefore);
+    // Final endpoint correctness: persisted node position moved.
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const a = canvas.nodes.find((n: any) => n.id === 'ea');
+      return a ? { x: a.x > 40, y: a.y > 80 } : null;
+    }).toEqual({ x: true, y: true });
+    // Mid-drag proof (pointer was down) plus final moved.
+    expect(dMid, 'edge path changed mid-drag while pointer held').not.toBe(dBefore);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas frame font select is visible in selbar and persists fontSize', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const seed = [
+    { id: 'f1', type: 'frame', text: 'Frame title', x: 40, y: 40, w: 500, h: 300, color: 'blue' },
+  ];
+  const { slug, token, headers } = await makeCanvasProject(`canvas-framefont-${testInfo.retry}`, seed);
+  try {
+    await openCanvasTab(page, slug, token);
+    const frame = page.locator('.cn-node[data-id="f1"]');
+    await expect(frame).toBeVisible();
+    await frame.click();
+
+    const fontSelect = page.getByRole('combobox', { name: 'Text size' });
+    await expect(fontSelect).toBeVisible();
+    await fontSelect.selectOption('24');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const n = canvas.nodes.find((entry: any) => entry.id === 'f1');
+      return n ? { fontSize: n.fontSize } : null;
+    }).toEqual({ fontSize: 24 });
+    await expect(fontSelect).toHaveValue('24');
+
+    // Title renders larger (doc-only assertion above + select value proves selbar binding).
+    await page.reload();
+    await page.getByRole('heading', { name: /Planning canvas/ }).waitFor({ state: 'visible' });
+    await page.locator('.cn-node[data-id="f1"]').click();
+    await expect(page.getByRole('combobox', { name: 'Text size' })).toHaveValue('24');
   } finally {
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }

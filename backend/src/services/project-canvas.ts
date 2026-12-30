@@ -27,7 +27,7 @@ const WORKSPACES_ROOT = process.env.WSD_PROJECTS_DIR || '/workspaces';
 const CANVAS_MIRROR_FILE = 'WSD_CANVAS.md';
 
 export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame' | 'text' | 'image';
-export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond' | 'triangle' | 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor';
+export type CanvasShapeKind = 'rect' | 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor';
 export type CanvasColor = 'yellow' | 'blue' | 'red' | 'green';
 export type CanvasTextAlign = 'left' | 'center' | 'right';
 
@@ -61,6 +61,7 @@ export interface CanvasShapeNode extends CanvasNodeBase {
 
 export interface CanvasFrameNode extends CanvasNodeBase {
   type: 'frame';
+  fontSize?: number;
 }
 
 export interface CanvasTextNode extends CanvasNodeBase {
@@ -89,6 +90,7 @@ export interface CanvasEdge {
   from: string;
   to: string;
   label?: string;
+  labelSize?: number;
 }
 
 export interface CanvasSection {
@@ -149,7 +151,7 @@ export type CanvasOp =
   | { op: 'node-del'; id: string }
   | { op: 'node-z'; id: string; to: 'front' | 'back' }
   | { op: 'edge-add'; edge: CanvasEdge }
-  | { op: 'edge-patch'; id: string; label?: string | null }
+  | { op: 'edge-patch'; id: string; label?: string | null; labelSize?: number | null }
   | { op: 'edge-del'; id: string }
   | { op: 'sec-add'; section: CanvasSection }
   | { op: 'sec-del'; id: string };
@@ -160,8 +162,8 @@ export interface ApplyCanvasOpsResult {
 }
 
 const COLORS: CanvasColor[] = ['yellow', 'blue', 'red', 'green'];
-const SHAPES: CanvasShapeKind[] = ['rect', 'ellipse', 'diamond', 'triangle', 'database', 'server', 'cloud', 'api', 'queue', 'document', 'actor'];
-const SHAPE_KIND_ERROR = "shape nodes require shape: 'rect' | 'ellipse' | 'diamond' | 'triangle' | 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor'";
+const SHAPES: CanvasShapeKind[] = ['database', 'server', 'cloud', 'api', 'queue', 'document', 'actor', 'rect'];
+const SHAPE_KIND_ERROR = "shape nodes require shape: 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor' | 'rect'";
 const ALIGNS: CanvasTextAlign[] = ['left', 'center', 'right'];
 
 function canvasFile(slug: unknown): string {
@@ -353,12 +355,13 @@ function normalizeNode(raw: unknown, strict: boolean): CanvasNode | null {
     ...(parent ? { parent } : {}),
   };
 
-  if (type === 'frame') return { ...base, type: 'frame' };
+  if (type === 'frame') return { ...base, type: 'frame', ...(fontSize !== undefined ? { fontSize } : {}) };
   if (type === 'shape') {
     const shape = r.shape;
     if (!SHAPES.includes(shape as CanvasShapeKind)) {
       if (strict) throw new Error(SHAPE_KIND_ERROR);
-      return { ...base, type: 'shape', shape: 'rect', ...(fontSize !== undefined ? { fontSize } : {}) };
+      const coercedAlign = normalizeAlign(r.align, false);
+      return { ...base, type: 'shape', shape: 'rect', ...(coercedAlign ? { align: coercedAlign } : {}), ...(fontSize !== undefined ? { fontSize } : {}) };
     }
     const shapeAlign = normalizeAlign(r.align, strict);
     return { ...base, type: 'shape', shape: shape as CanvasShapeKind, ...(shapeAlign ? { align: shapeAlign } : {}), ...(fontSize !== undefined ? { fontSize } : {}) };
@@ -387,7 +390,8 @@ function normalizeEdge(raw: unknown, ids: Set<string>, strict: boolean): CanvasE
   const to = typeof r.to === 'string' ? r.to : '';
   if (!ids.has(from) || !ids.has(to) || from === to) return null;
   const label = normalizeEdgeLabel(r.label, strict);
-  return { id: nodeId(r.id, freshId('e')), from, to, ...(label ? { label } : {}) };
+  const labelSize = normalizeFontSize(r.labelSize);
+  return { id: nodeId(r.id, freshId('e')), from, to, ...(label ? { label } : {}), ...(labelSize !== undefined ? { labelSize } : {}) };
 }
 
 function emptyCanvas(): ProjectCanvas {
@@ -677,7 +681,7 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ApplyCanvasOpsRe
             applied.done = target.done;
           }
           const fontSize = normalizeFontSize(p.fontSize);
-          if (fontSize !== undefined && (target.type === 'note' || target.type === 'card' || target.type === 'text' || target.type === 'shape')) {
+          if (fontSize !== undefined && (target.type === 'note' || target.type === 'card' || target.type === 'text' || target.type === 'shape' || target.type === 'frame')) {
             target.fontSize = fontSize;
             applied.fontSize = fontSize;
           }
@@ -763,11 +767,31 @@ export function applyCanvasOps(slug: unknown, rawOps: unknown): ApplyCanvasOpsRe
           if (!id) throw new Error('edge-patch: missing id');
           const target = doc.edges.find((e) => e.id === id);
           if (!target) continue;
-          if (!Object.prototype.hasOwnProperty.call(r, 'label')) break;
-          const label = normalizeEdgeLabel(r.label, true);
-          if (label) target.label = label;
-          else delete target.label;
-          appliedOps.push({ op: 'edge-patch', id, label: label ?? null });
+          const hasLabel = Object.prototype.hasOwnProperty.call(r, 'label');
+          const hasLabelSize = Object.prototype.hasOwnProperty.call(r, 'labelSize');
+          if (!hasLabel && !hasLabelSize) break;
+          const appliedEdgePatch: Extract<CanvasOp, { op: 'edge-patch' }> = { op: 'edge-patch', id };
+          if (hasLabel) {
+            const label = normalizeEdgeLabel(r.label, true);
+            if (label) target.label = label;
+            else delete target.label;
+            appliedEdgePatch.label = label ?? null;
+          }
+          if (hasLabelSize && r.labelSize !== undefined) {
+            if (r.labelSize === null) {
+              delete target.labelSize;
+              appliedEdgePatch.labelSize = null;
+            } else {
+              const labelSize = normalizeFontSize(r.labelSize);
+              if (labelSize !== undefined) {
+                target.labelSize = labelSize;
+                appliedEdgePatch.labelSize = labelSize;
+              }
+            }
+          }
+          if ('label' in appliedEdgePatch || 'labelSize' in appliedEdgePatch) {
+            appliedOps.push(appliedEdgePatch);
+          }
           break;
         }
         case 'edge-del': {

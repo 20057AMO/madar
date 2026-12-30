@@ -930,7 +930,7 @@ export const deleteReviewComment = (slug: string, threadId: string, commentId: s
 
 // ── Project canvas (visual planning) ────────────────────────────────────
 export type CanvasNodeType = 'note' | 'card' | 'shape' | 'frame' | 'text' | 'image';
-export type CanvasShapeKind = 'rect' | 'ellipse' | 'diamond' | 'triangle' | 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor';
+export type CanvasShapeKind = 'rect' | 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor';
 export type CanvasColor = 'yellow' | 'blue' | 'red' | 'green';
 export type CanvasTextAlign = 'left' | 'center' | 'right';
 
@@ -961,6 +961,7 @@ export interface CanvasShapeNode extends CanvasContentNodeBase {
 }
 export interface CanvasFrameNode extends CanvasContentNodeBase {
   type: 'frame';
+  fontSize?: number;
 }
 export interface CanvasTextNode extends CanvasContentNodeBase {
   type: 'text';
@@ -996,6 +997,7 @@ export interface CanvasEdge {
   from: string;
   to: string;
   label?: string;
+  labelSize?: number;
 }
 export interface CanvasSection {
   id: string;
@@ -1048,6 +1050,7 @@ interface CanvasOpFields {
   patch?: CanvasNodePatch;
   to?: 'front' | 'back';
   label?: string | null;
+  labelSize?: number | null;
 }
 export type CanvasOp =
   | (CanvasOpFields & { op: 'node-add'; node: CanvasNode })
@@ -1055,7 +1058,7 @@ export type CanvasOp =
   | (CanvasOpFields & { op: 'node-del'; id: string })
   | (CanvasOpFields & { op: 'node-z'; id: string; to: 'front' | 'back' })
   | (CanvasOpFields & { op: 'edge-add'; edge: CanvasEdge })
-  | (CanvasOpFields & { op: 'edge-patch'; id: string; label?: string | null })
+  | (CanvasOpFields & { op: 'edge-patch'; id: string; label?: string | null; labelSize?: number | null })
   | (CanvasOpFields & { op: 'edge-del'; id: string })
   | (CanvasOpFields & { op: 'sec-add'; section: CanvasSection })
   | (CanvasOpFields & { op: 'sec-del'; id: string });

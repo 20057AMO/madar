@@ -766,10 +766,6 @@ export const en = {
     addText: 'Text',
     addImage: 'Image',
     imagePickAria: 'Choose an image to add to the canvas',
-    shapeRect: 'Rectangle',
-    shapeEllipse: 'Ellipse',
-    shapeDiamond: 'Diamond',
-    shapeTriangle: 'Triangle',
     shapeDatabase: 'Database',
     shapeServer: 'Server',
     shapeCloud: 'Cloud',
@@ -808,7 +804,6 @@ export const en = {
     noticeShortcutTip: 'Double-click empty space to create a note',
     editorHint: 'Enter or Esc to finish · Shift+Enter for a new line',
     selectedCount: '{count} selected',
-    programmerShapes: 'Programmer shapes',
     // Editor placeholders
     notePlaceholder: 'Type your note…',
     cardPlaceholder: 'Task description…',

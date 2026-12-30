@@ -4373,6 +4373,32 @@ iframe[data-kbd-focus] {
   fill: none;
   pointer-events: stroke;
   cursor: pointer;
+  transition: none;
+}
+/* Fat invisible hit path (rendered first, under the visible line): CSS must
+   beat the presentation attribute, so transparency lives here, not only in
+   the stroke="" attribute. */
+.cn-edge-hit {
+  stroke: transparent;
+  stroke-width: 16px;
+  pointer-events: stroke;
+  cursor: pointer;
+  transition: none;
+}
+.cn-edge-line { transition: none; pointer-events: none; }
+.cn-edge-inline-editor {
+  position: absolute;
+  z-index: 30;
+  width: min(200px, 44vw);
+  height: 30px;
+  padding: 0 8px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--border-2);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: 0.72rem;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
 }
 .cn-edge-label {
   fill: var(--text);
