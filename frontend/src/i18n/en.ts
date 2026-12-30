@@ -806,7 +806,9 @@ export const en = {
     noticePasteCapped: 'Canvas limit — pasted {n} of {total}',
     noticeEdgeExists: 'These nodes are already connected',
     noticeShortcutTip: 'Double-click empty space to create a note',
-    editorHint: 'Enter to finish · Shift+Enter for a new line',
+    editorHint: 'Enter or Esc to finish · Shift+Enter for a new line',
+    selectedCount: '{count} selected',
+    programmerShapes: 'Programmer shapes',
     // Editor placeholders
     notePlaceholder: 'Type your note…',
     cardPlaceholder: 'Task description…',

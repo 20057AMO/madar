@@ -91,7 +91,7 @@ const MAX_TEXT = 2000;
 const MIN_Z = 0.2;
 const MAX_Z = 3;
 const CANVAS_OPS_BATCH_SIZE = 40;
-const CANVAS_FONT_SIZES = [13, 14, 16, 20, 24, 32];
+const CANVAS_FONT_SIZES = [13, 14, 16, 18, 20, 24, 32];
 const MINIMAP_WIDTH = 180;
 const MINIMAP_HEIGHT = 116;
 const MINIMAP_PADDING = 12;
@@ -103,19 +103,26 @@ const COLORS: CanvasColor[] = ['yellow', 'blue', 'red', 'green'];
 
 /** Every shape kind, in menu order — add-menu, ctx conversion and the
  *  empty-canvas ctx create group all iterate this one list. */
-const SHAPE_KINDS: { kind: CanvasShapeKind; Icon: typeof Square; labelKey: string }[] = [
+const SHAPE_KINDS: { kind: CanvasShapeKind; Icon: typeof Square; labelKey: string; programmer?: boolean }[] = [
   { kind: 'rect', Icon: Square, labelKey: 'canvas.shapeRect' },
   { kind: 'ellipse', Icon: Circle, labelKey: 'canvas.shapeEllipse' },
   { kind: 'diamond', Icon: Diamond, labelKey: 'canvas.shapeDiamond' },
   { kind: 'triangle', Icon: Triangle, labelKey: 'canvas.shapeTriangle' },
-  { kind: 'database', Icon: Database, labelKey: 'canvas.shapeDatabase' },
-  { kind: 'server', Icon: Server, labelKey: 'canvas.shapeServer' },
-  { kind: 'cloud', Icon: Cloud, labelKey: 'canvas.shapeCloud' },
-  { kind: 'api', Icon: Braces, labelKey: 'canvas.shapeApi' },
-  { kind: 'queue', Icon: Rows3, labelKey: 'canvas.shapeQueue' },
-  { kind: 'document', Icon: FileText, labelKey: 'canvas.shapeDocument' },
-  { kind: 'actor', Icon: User, labelKey: 'canvas.shapeActor' },
+  { kind: 'database', Icon: Database, labelKey: 'canvas.shapeDatabase', programmer: true },
+  { kind: 'server', Icon: Server, labelKey: 'canvas.shapeServer', programmer: true },
+  { kind: 'cloud', Icon: Cloud, labelKey: 'canvas.shapeCloud', programmer: true },
+  { kind: 'api', Icon: Braces, labelKey: 'canvas.shapeApi', programmer: true },
+  { kind: 'queue', Icon: Rows3, labelKey: 'canvas.shapeQueue', programmer: true },
+  { kind: 'document', Icon: FileText, labelKey: 'canvas.shapeDocument', programmer: true },
+  { kind: 'actor', Icon: User, labelKey: 'canvas.shapeActor', programmer: true },
 ];
+
+const SHAPE_DIMS: Partial<Record<CanvasShapeKind, { w: number; h: number }>> = {
+  database: { w: 184, h: 132 },
+  server: { w: 204, h: 144 },
+  cloud: { w: 224, h: 124 },
+  actor: { w: 144, h: 168 },
+};
 
 /** PNG export ink palette (fixed hex — CSS vars can't be read offscreen). */
 const EXPORT_COLORS: Record<CanvasColor, string> = {
@@ -350,19 +357,6 @@ function freshId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/** Current user id from the stored JWT (payload claim) — used to identify
- *  our own op echoes on the live-sync socket. Empty when undecodable. */
-function jwtUserId(token: string | null): string {
-  if (!token) return '';
-  try {
-    const b64 = (token.split('.')[1] || '').replace(/-/g, '+').replace(/_/g, '/');
-    const payload = JSON.parse(atob(b64));
-    return typeof payload?.id === 'string' ? payload.id : '';
-  } catch {
-    return '';
-  }
-}
-
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
@@ -510,6 +504,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const [edgeLabelDraft, setEdgeLabelDraft] = useState('');
   const [altDraft, setAltDraft] = useState('');
   const [imageReadBusy, setImageReadBusy] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
+  const dragCounterRef = useRef(0);
+  const imageDropRunningRef = useRef(false);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   // Primary (first) selected node — most UI reads only the head of the set.
   const selNode = selNodes[0] ?? null;
@@ -572,12 +569,8 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const opsQueueRef = useRef<CanvasOp[]>([]);
   const opsSendingRef = useRef(false);
   const opsRetryTimer = useRef<number | null>(null);
-  /** Set while applying a remote batch — suppresses the local diff for it. */
-  const applyingRemoteRef = useRef(false);
   /** True while the board view is mounted — guards post-unmount refetches. */
   const syncAliveRef = useRef(false);
-  /** Our own user id (JWT claim) — drops self-echoed op batches. */
-  const authUserIdRef = useRef<string>('');
   /** Live-sync: true once a server document is available as the differential base.
    *  Kept as a ref (not state) so drag/undo handlers always read the CURRENT
    *  transport instead of a stale closure value. */
@@ -590,6 +583,8 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   const placeholderClickAtRef = useRef(0);
   /** Typing streams without history spam: one snapshot on the first keystroke. */
   const editHistPushedRef = useRef(false);
+  const growRafRef = useRef<number | null>(null);
+  const refocusRafRef = useRef<number | null>(null);
   /** Last arrow-nudge timestamp — a burst of nudges collapses into one undo step. */
   const nudgeAtRef = useRef(0);
   /** Live end-point of the connect rubber line (world coords). */
@@ -681,9 +676,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   // and POSTed as a small op batch; the server applies it atomically and
   // mirrors the ops to the room, and remote batches merge locally without a
   // refetch. Whole-doc PUTs (agents, imports) still fall back to the refetch
-  // nudge — surfaced as a banner when a local edit is pending. Our own op
-  // echoes are dropped via the socket's `by` user id. The same room also
-  // carries the presence roster and peer cursors (useCanvasCursors).
+  // nudge — surfaced as a banner when a local edit is pending. Own echoes are
+  // applied (`by` is the shared user id; idempotent via baseDocRef co-update).
+  // The same room also carries the presence roster and peer cursors.
   syncAliveRef.current = true;
 
   const refetchRemote = () => {
@@ -710,24 +705,19 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       }, 500);
     };
 
-  // Identify ourselves so self-echoed op batches can be dropped.
-  try { authUserIdRef.current = jwtUserId(localStorage.getItem('wsd.token')); } catch { /* noop */ }
-
-  const ingestRemoteOps = (ops: CanvasOp[], by?: string) => {
-    if (by && authUserIdRef.current && by === authUserIdRef.current) return; // own echo
+  const ingestRemoteOps = (ops: CanvasOp[], _by?: string) => {
+    // No user-id echo drop: the sender already applied locally, but another
+    // tab of the same user (same JWT id) must still receive the op. Applying
+    // an already-applied batch is idempotent (applyRemoteOps guards) and does
+    // not schedule a save, so the redundant re-render on the sender is harmless.
     const cur = docRef.current;
     if (!cur) return;
-    applyingRemoteRef.current = true;
-    try {
-      const merged = applyRemoteOps(cur, ops);
-      docRef.current = merged;
-      const base = baseDocRef.current ? (JSON.parse(baseDocRef.current) as ProjectCanvas) : cur;
-      baseDocRef.current = JSON.stringify(applyRemoteOps(base, ops));
-      setDoc(merged);
-      setRemoteUpdated(false);
-    } finally {
-      applyingRemoteRef.current = false;
-    }
+    const merged = applyRemoteOps(cur, ops);
+    docRef.current = merged;
+    const base = baseDocRef.current ? (JSON.parse(baseDocRef.current) as ProjectCanvas) : cur;
+    baseDocRef.current = JSON.stringify(applyRemoteOps(base, ops));
+    setDoc(merged);
+    setRemoteUpdated(false);
   };
 
   // Presence + cursors ride the same canvas room socket; the callbacks above
@@ -756,6 +746,14 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       if (opsRetryTimer.current !== null) {
         window.clearTimeout(opsRetryTimer.current);
         opsRetryTimer.current = null;
+      }
+      if (growRafRef.current !== null) {
+        cancelAnimationFrame(growRafRef.current);
+        growRafRef.current = null;
+      }
+      if (refocusRafRef.current !== null) {
+        cancelAnimationFrame(refocusRafRef.current);
+        refocusRafRef.current = null;
       }
     };
   }, []);
@@ -1015,13 +1013,16 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     pasteCountRef.current += 1;
     const idMap: Record<string, string> = {};
     for (const n of pasted) idMap[n.id] = freshId('n');
-    const newNodes: CanvasNode[] = pasted.map((n) => ({
-      ...n,
-      id: idMap[n.id],
-      x: n.x + off,
-      y: n.y + off,
-      ...(n.parent && idMap[n.parent] ? { parent: idMap[n.parent] } : {}),
-    }));
+    const newNodes: CanvasNode[] = pasted.map((n) => {
+      const { parent: _oldParent, ...rest } = n;
+      return {
+        ...rest,
+        id: idMap[n.id],
+        x: n.x + off,
+        y: n.y + off,
+        ...(n.parent && idMap[n.parent] ? { parent: idMap[n.parent] } : {}),
+      };
+    });
     const newEdges: CanvasEdge[] = edges
       .filter((e) => idMap[e.from] && idMap[e.to])
       .map((e) => ({ id: freshId('e'), from: idMap[e.from], to: idMap[e.to], ...(e.label ? { label: e.label } : {}) }));
@@ -1093,6 +1094,28 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
 
   const setColor = (nodeId: string, color: CanvasColor) => patchNode(nodeId, { color });
 
+  const patchSelectedColor = (color: CanvasColor) => {
+    const ids = new Set(selNodes);
+    const current = docRef.current;
+    if (!current || !ids.size) return;
+    if (!current.nodes.some((n) => ids.has(n.id) && n.type !== 'image' && n.type !== 'text' && n.color !== color)) return;
+    mutate((d) => ({
+      ...d,
+      nodes: d.nodes.map((n) => (ids.has(n.id) && n.type !== 'image' && n.type !== 'text' ? { ...n, color } : n)),
+    }));
+  };
+
+  const patchSelectedSection = (section: string | undefined) => {
+    const ids = new Set(selNodes);
+    const current = docRef.current;
+    if (!current || !ids.size) return;
+    if (!current.nodes.some((n) => ids.has(n.id) && n.section !== section)) return;
+    mutate((d) => ({
+      ...d,
+      nodes: d.nodes.map((n) => (ids.has(n.id) ? { ...n, section } : n)),
+    }));
+  };
+
   const addNode = (type: CanvasNodeType, atWorld?: { x: number; y: number }, shapeKind?: CanvasShapeKind) => {
     if (type === 'image') return;
     if (docRef.current && docRef.current.nodes.length >= MAX_NODES) {
@@ -1109,7 +1132,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     const offX = atWorld ? 0 : (seq % 4) * 90;
     const offY = atWorld ? 0 : Math.floor(seq / 4) * 90;
     const id = freshId('n');
-    const dims = type === 'text' ? { w: 260, h: 60 } : type === 'shape' ? { w: 160, h: 120 } : type === 'frame' ? { w: 420, h: 280 } : { w: 220, h: type === 'card' ? 120 : 100 };
+    const dims = type === 'text' ? { w: 260, h: 60 } : type === 'shape' ? (SHAPE_DIMS[shapeKind ?? 'rect'] ?? { w: 160, h: 120 }) : type === 'frame' ? { w: 420, h: 280 } : { w: 220, h: type === 'card' ? 120 : 100 };
     const base: CanvasNode = {
       id,
       type,
@@ -1147,19 +1170,19 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     requestAnimationFrame(() => document.getElementById('cn-alt-input')?.focus());
   };
 
-  const createImageNode = (src: string, naturalW: number, naturalH: number) => {
+  const createImageNode = (src: string, naturalW: number, naturalH: number, atWorld?: { x: number; y: number }, cascadeIndex = 0, opts?: { quiet?: boolean }) => {
     const d = docRef.current;
     if (!d || d.nodes.length >= MAX_NODES) {
       if (d) setNotice(t('canvas.noticeLimitNodes', { max: MAX_NODES }));
-      return;
+      return false;
     }
     const el = containerRef.current;
     const r = el?.getBoundingClientRect();
-    const cx = r ? (r.width / 2 - viewRef.current.x) / viewRef.current.z : 60;
-    const cy = r ? (r.height / 2 - viewRef.current.y) / viewRef.current.z : 60;
-    const seq = addSeqRef.current++;
-    const offX = (seq % 4) * 90;
-    const offY = Math.floor(seq / 4) * 90;
+    const cx = atWorld ? atWorld.x : r ? (r.width / 2 - viewRef.current.x) / viewRef.current.z : 60;
+    const cy = atWorld ? atWorld.y : r ? (r.height / 2 - viewRef.current.y) / viewRef.current.z : 60;
+    const seq = atWorld ? 0 : addSeqRef.current++;
+    const offX = atWorld ? cascadeIndex * 28 : (seq % 4) * 90;
+    const offY = atWorld ? cascadeIndex * 28 : Math.floor(seq / 4) * 90;
     const nw = naturalW > 0 ? naturalW : 240;
     const nh = naturalH > 0 ? naturalH : 160;
     const scale = Math.min(1, 240 / nw, 160 / nh);
@@ -1170,11 +1193,32 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     mutate((prev) => ({ ...prev, nodes: [...prev.nodes, node] }));
     setSelNodes([id]);
     setSelEdge(null);
-    focusAltInput();
-    setNotice(t('canvas.statusImageAdded'));
+    if (!opts?.quiet) {
+      focusAltInput();
+      setNotice(t('canvas.statusImageAdded'));
+    }
+    return true;
   };
 
-  const onImagePicked = (e: any) => {
+  const readImageFile = (file: File): Promise<{ dataUrl: string; naturalW: number; naturalH: number } | { error: string }> =>
+    new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onerror = () => resolve({ error: t('canvas.noticeImageType') });
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl || dataUrl.length > CANVAS_IMAGE_MAX_DATA_URL_LEN) {
+          resolve({ error: t('canvas.noticeImageTooLarge', { max: fmtBytes(CANVAS_IMAGE_MAX_BYTES) }) });
+          return;
+        }
+        const probe = new Image();
+        probe.onload = () => resolve({ dataUrl, naturalW: probe.naturalWidth, naturalH: probe.naturalHeight });
+        probe.onerror = () => resolve({ error: t('canvas.noticeImageType') });
+        probe.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const onImagePicked = async (e: any) => {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0] ?? null;
     input.value = '';
@@ -1188,24 +1232,88 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       return;
     }
     setImageReadBusy(true);
-    const reader = new FileReader();
-    reader.onerror = () => { setImageReadBusy(false); setNotice(t('canvas.noticeImageType')); };
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!dataUrl || dataUrl.length > CANVAS_IMAGE_MAX_DATA_URL_LEN) {
-        setImageReadBusy(false);
-        setNotice(t('canvas.noticeImageTooLarge', { max: fmtBytes(CANVAS_IMAGE_MAX_BYTES) }));
-        return;
+    const res = await readImageFile(file);
+    setImageReadBusy(false);
+    if ('error' in res) { setNotice(res.error); return; }
+    createImageNode(res.dataUrl, res.naturalW, res.naturalH);
+  };
+
+  const dropHasFiles = (e: any) => {
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types as ArrayLike<string>).includes('Files');
+  };
+
+  const onBoardDragEnter = (e: any) => {
+    if (readOnly || !dropHasFiles(e)) return;
+    e.preventDefault();
+    dragCounterRef.current += 1;
+    setDropActive(true);
+  };
+
+  const onBoardDragOver = (e: any) => {
+    if (readOnly || !dropHasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    setDropActive(true);
+  };
+
+  const onBoardDragLeave = (e: any) => {
+    if (readOnly || !dropHasFiles(e)) return;
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) setDropActive(false);
+  };
+
+  const onBoardDrop = (e: any) => {
+    dragCounterRef.current = 0;
+    setDropActive(false);
+    if (readOnly || !dropHasFiles(e)) return;
+    e.preventDefault();
+    void handleImageDrop(e);
+  };
+
+  const handleImageDrop = async (e: any) => {
+    const files = Array.from(e.dataTransfer?.files ?? []) as File[];
+    if (!files.length) return;
+    if (imageDropRunningRef.current) return;
+    imageDropRunningRef.current = true;
+    const atWorld = worldFromClient(e.clientX, e.clientY);
+    const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+    let landed = 0;
+    let batchNotice: string | null = null;
+    setImageReadBusy(true);
+    try {
+      for (const file of files) {
+        if (!file.type.startsWith('image/')) { batchNotice = t('canvas.noticeImageType'); continue; }
+        if (!allowed.includes(file.type)) { batchNotice = t('canvas.noticeImageType'); continue; }
+        if (file.size > CANVAS_IMAGE_MAX_BYTES) { batchNotice = t('canvas.noticeImageTooLarge', { max: fmtBytes(CANVAS_IMAGE_MAX_BYTES) }); continue; }
+        const d = docRef.current;
+        if (d && d.nodes.filter((n) => n.type === 'image').length >= CANVAS_MAX_IMAGES) {
+          batchNotice = t('canvas.noticeImageCap', { max: CANVAS_MAX_IMAGES });
+          break;
+        }
+        const res = await readImageFile(file);
+        if ('error' in res) { batchNotice = res.error; continue; }
+        const d2 = docRef.current;
+        if (d2 && d2.nodes.filter((n) => n.type === 'image').length >= CANVAS_MAX_IMAGES) {
+          batchNotice = t('canvas.noticeImageCap', { max: CANVAS_MAX_IMAGES });
+          break;
+        }
+        if (createImageNode(res.dataUrl, res.naturalW, res.naturalH, atWorld, landed, { quiet: true })) landed += 1;
+        else {
+          batchNotice = t('canvas.noticeLimitNodes', { max: MAX_NODES });
+          break;
+        }
       }
-      const probe = new Image();
-      probe.onload = () => {
-        setImageReadBusy(false);
-        createImageNode(dataUrl, probe.naturalWidth, probe.naturalHeight);
-      };
-      probe.onerror = () => { setImageReadBusy(false); setNotice(t('canvas.noticeImageType')); };
-      probe.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
+    } finally {
+      imageDropRunningRef.current = false;
+      setImageReadBusy(false);
+    }
+    if (batchNotice) setNotice(batchNotice);
+    else if (landed > 0) {
+      setNotice(t('canvas.statusImageAdded'));
+      focusAltInput();
+    }
   };
 
   const pickImage = () => {
@@ -1831,8 +1939,9 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
         setSpaceHeld(true);
         return;
       }
-      if (e.key === 'n' || e.key === 'N') addNode('note');
-      else if (e.key === 'c' || e.key === 'C') addNode('card');
+      if (!meta && (e.key === 'n' || e.key === 'N')) addNode('note');
+      else if (!meta && (e.key === 'c' || e.key === 'C')) addNode('card');
+      else if (!meta && (e.key === 't' || e.key === 'T')) addNode('text');
       else if (e.key === 'l' || e.key === 'L') {
         if (selNode) beginConnect(selNode);
       }
@@ -2220,7 +2329,28 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
     if (justAddedRef.current !== id) justAddedRef.current = null;
     setEditing(id);
   };
+  const neededHeight = (node: CanvasNode, text: string) => {
+    const fontSize = node.type === 'text' ? (node.fontSize ?? 18) : (node.fontSize ?? 13);
+    const narrow = node.type === 'shape' && (node.shape === 'diamond' || node.shape === 'triangle');
+    const innerW = Math.max(40, node.w - 22) * (narrow ? 0.6 : 1);
+    const charsPerLine = Math.max(8, Math.floor(innerW / (fontSize * 0.6)));
+    let lines = 0;
+    for (const para of text.split('\n')) {
+      let weighted = 0;
+      for (const ch of para) {
+        const cp = ch.codePointAt(0) ?? 0;
+        const wide = (cp >= 0x1100 && cp <= 0x11ff) || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x2fa1f) || cp > 0xffff;
+        weighted += wide ? 2 : 1;
+      }
+      lines += Math.max(1, Math.ceil(weighted / charsPerLine));
+    }
+    return Math.min(900, Math.ceil(lines * fontSize * 1.4) + 24);
+  };
   const commitEdit = () => {
+    if (growRafRef.current !== null) {
+      cancelAnimationFrame(growRafRef.current);
+      growRafRef.current = null;
+    }
     const pre = editPreRef.current;
     editPreRef.current = null;
     setEditing(null);
@@ -2236,24 +2366,19 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       removeNode(node.id);
       return;
     }
+    const refocusId = node.id;
+    if (refocusRafRef.current !== null) cancelAnimationFrame(refocusRafRef.current);
+    refocusRafRef.current = requestAnimationFrame(() => {
+      refocusRafRef.current = null;
+      if (!syncAliveRef.current) return;
+      if (readOnly) return;
+      if (document.activeElement !== document.body) return;
+      document.querySelector<HTMLElement>(`[data-id="${refocusId}"]`)?.focus({ preventScroll: true });
+    });
     if (node.type === 'frame' || node.type === 'image') return;
     const text = node.text ?? '';
     if (!text) return;
-    const fontSize = node.type === 'text' ? (node.fontSize ?? 18) : (node.fontSize ?? 13);
-    const narrow = node.type === 'shape' && (node.shape === 'diamond' || node.shape === 'triangle');
-    const innerW = Math.max(40, node.w - 22) * (narrow ? 0.6 : 1);
-    const charsPerLine = Math.max(8, Math.floor(innerW / (fontSize * 0.6)));
-    let lines = 0;
-    for (const para of text.split('\n')) {
-      let weighted = 0;
-      for (const ch of para) {
-        const cp = ch.codePointAt(0) ?? 0;
-        const wide = (cp >= 0x1100 && cp <= 0x11ff) || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x2fa1f) || cp > 0xffff;
-        weighted += wide ? 2 : 1;
-      }
-      lines += Math.max(1, Math.ceil(weighted / charsPerLine));
-    }
-    const needed = Math.min(900, Math.ceil(lines * fontSize * 1.4) + 24);
+    const needed = neededHeight(node, text);
     if (needed > node.h) patchNode(node.id, { h: needed }, false);
   };
   const onEditorInput = (id: string, e: any) => {
@@ -2264,6 +2389,16 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       editHistPushedRef.current = true;
     }
     patchNode(id, { text: e.currentTarget.value }, false);
+    if (growRafRef.current === null) {
+      growRafRef.current = requestAnimationFrame(() => {
+        growRafRef.current = null;
+        if (!syncAliveRef.current) return;
+        const node = docRef.current?.nodes.find((n) => n.id === id);
+        if (!node || node.type === 'frame' || node.type === 'image') return;
+        const needed = neededHeight(node, node.text ?? '');
+        if (needed > node.h) patchNode(id, { h: needed }, false);
+      });
+    }
   };
   const onEditorKey = (e: any) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -2278,6 +2413,15 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
   };
   const onNodeKeyDown = (e: any, node: CanvasNode) => {
     if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' && connectFrom && connectFrom !== node.id && !readOnly) {
+      e.preventDefault();
+      e.stopPropagation();
+      setSelNodes([node.id]);
+      setSelEdge(null);
+      addEdge(connectFrom, node.id);
+      setConnectFrom(null);
+      return;
+    }
     if (e.key !== 'Enter' && e.key !== ' ') return;
     e.preventDefault();
     e.stopPropagation();
@@ -2939,11 +3083,11 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
           )}
           {saveState === 'saving' && <span class="dim">{t('canvas.saving')}</span>}
           {saveState === 'dirty' && <span class="dim">{t('canvas.unsaved')}</span>}
-          {saveState === 'saved' && savedAt && <span class="dim">{t('canvas.savedAt', { time: savedAt })}</span>}
+          {saveState === 'saved' && savedAt && !saveError && <span class="dim">{t('canvas.savedAt', { time: savedAt })}</span>}
           {saveError ? (
             <>
               <span class="cn-save-err">{t('canvas.saveFailed', { error: saveError })}</span>
-              <button class="cn-tb-btn" onClick={flushSave}>{t('canvas.saveRetry')}</button>
+              <button class="cn-tb-btn" onClick={() => { if (opsQueueRef.current.length) flushOps(); else flushSave(); }}>{t('canvas.saveRetry')}</button>
             </>
           ) : null}
         </div>
@@ -3062,6 +3206,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       {/* Selection toolbar (active while a node is selected) */}
       {selected && !readOnly && (
         <div class="cn-selbar">
+          {selectedNodes.length > 1 && <span class="cn-selected-count cn-sel-label">{t('canvas.selectedCount', { count: selectedNodes.length })}</span>}
           {selected.type === 'image' ? (
             <>
               <label class="cn-sel-label" for="cn-alt-input">{t('canvas.imageAltLabel')}</label>
@@ -3129,7 +3274,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                   title={t('canvas.colorAria', { color: c })}
                   aria-label={t('canvas.colorAria', { color: c })}
                   aria-pressed={selected.color === c}
-                  onClick={() => setColor(selected.id, c)}
+                  onClick={() => patchSelectedColor(c)}
                 />
               ))}
             </>
@@ -3146,7 +3291,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
               onClick={(e: any) => e.stopPropagation()}
               onChange={(e: any) => {
                 e.stopPropagation();
-                setNodeSection(selected.id, e.currentTarget.value || undefined);
+                patchSelectedSection(e.currentTarget.value || undefined);
               }}
             >
               <option value="">{t('canvas.noSection')}</option>
@@ -3229,12 +3374,19 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
               <CheckSquare width={15} height={15} /> {t('canvas.addCard')} <span class="dim">C</span>
             </button>
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.addText')} onClick={() => addNode('text')}>
-              <Type width={15} height={15} /> {t('canvas.addText')}
+              <Type width={15} height={15} /> {t('canvas.addText')} <span class="dim">T</span>
             </button>
             <button class="cn-add-item" role="menuitem" aria-label={t('canvas.imagePickAria')} disabled={imageReadBusy} onClick={pickImage}>
               <ImageIcon width={15} height={15} /> {t('canvas.addImage')}
             </button>
-            {SHAPE_KINDS.map(({ kind, Icon, labelKey }) => (
+            {SHAPE_KINDS.filter((s) => !s.programmer).map(({ kind, Icon, labelKey }) => (
+              <button key={kind} class="cn-add-item" role="menuitem" aria-label={t(labelKey)} onClick={() => addNode('shape', undefined, kind)}>
+                <Icon width={15} height={15} /> {t(labelKey)}
+              </button>
+            ))}
+            <span class="cn-ctx-sep" />
+            <span class="cn-ctx-label">{t('canvas.programmerShapes')}</span>
+            {SHAPE_KINDS.filter((s) => s.programmer).map(({ kind, Icon, labelKey }) => (
               <button key={kind} class="cn-add-item" role="menuitem" aria-label={t(labelKey)} onClick={() => addNode('shape', undefined, kind)}>
                 <Icon width={15} height={15} /> {t(labelKey)}
               </button>
@@ -3325,7 +3477,14 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                     <>
                       <span class="cn-ctx-sep" />
                       <span class="cn-ctx-label">{t('canvas.addShape')}</span>
-                      {SHAPE_KINDS.map(({ kind, Icon, labelKey }) => (
+                      {SHAPE_KINDS.filter((s) => !s.programmer).map(({ kind, Icon, labelKey }) => (
+                        <button key={kind} class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === kind ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: kind }); closeCtxMenu(true); }}>
+                          <Icon width={14} height={14} /> {t(labelKey)}
+                        </button>
+                      ))}
+                      <span class="cn-ctx-sep" />
+                      <span class="cn-ctx-label">{t('canvas.programmerShapes')}</span>
+                      {SHAPE_KINDS.filter((s) => s.programmer).map(({ kind, Icon, labelKey }) => (
                         <button key={kind} class="cn-ctx-item" role="menuitem" aria-current={ctxMenuNode.shape === kind ? true : undefined} onClick={() => { patchNode(ctxMenu.nodeId!, { shape: kind }); closeCtxMenu(true); }}>
                           <Icon width={14} height={14} /> {t(labelKey)}
                         </button>
@@ -3372,7 +3531,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
               )}
               {!readOnly && (
                 <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('text', worldFromClient(ctxMenu.x, ctxMenu.y)); closeCtxMenu(); }}>
-                  <Type width={14} height={14} /> {t('canvas.addText')}
+                  <Type width={14} height={14} /> {t('canvas.addText')} <span class="dim">T</span>
                 </button>
               )}
               {!readOnly && (
@@ -3380,11 +3539,22 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                   <ImageIcon width={14} height={14} /> {t('canvas.addImage')}
                 </button>
               )}
-              {!readOnly && SHAPE_KINDS.map(({ kind, Icon, labelKey }) => (
-                <button key={kind} class="cn-ctx-item" role="menuitem" aria-label={t(labelKey)} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), kind); closeCtxMenu(); }}>
-                  <Icon width={14} height={14} /> {t(labelKey)}
-                </button>
-              ))}
+              {!readOnly && (
+                <>
+                  {SHAPE_KINDS.filter((s) => !s.programmer).map(({ kind, Icon, labelKey }) => (
+                    <button key={kind} class="cn-ctx-item" role="menuitem" aria-label={t(labelKey)} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), kind); closeCtxMenu(); }}>
+                      <Icon width={14} height={14} /> {t(labelKey)}
+                    </button>
+                  ))}
+                  <span class="cn-ctx-sep" />
+                  <span class="cn-ctx-label">{t('canvas.programmerShapes')}</span>
+                  {SHAPE_KINDS.filter((s) => s.programmer).map(({ kind, Icon, labelKey }) => (
+                    <button key={kind} class="cn-ctx-item" role="menuitem" aria-label={t(labelKey)} onClick={() => { addNode('shape', worldFromClient(ctxMenu.x, ctxMenu.y), kind); closeCtxMenu(); }}>
+                      <Icon width={14} height={14} /> {t(labelKey)}
+                    </button>
+                  ))}
+                </>
+              )}
               {!readOnly && (
                 <button class="cn-ctx-item" role="menuitem" onClick={() => { addNode('frame', worldFromClient(ctxMenu.x, ctxMenu.y)); closeCtxMenu(); }}>
                   <Frame width={14} height={14} /> {t('canvas.addFrame')}
@@ -3410,11 +3580,15 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
       <div
         ref={containerRef}
         tabIndex={0}
-        class={`canvas-root ${spaceHeld ? 'cn-panning' : ''}`}
+        class={`canvas-root ${spaceHeld ? 'cn-panning' : ''} ${dropActive && !readOnly ? 'cn-drop-active' : ''}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
         onPointerCancel={(e: any) => endDrag(e, true)}
+        onDragEnter={onBoardDragEnter}
+        onDragOver={onBoardDragOver}
+        onDragLeave={onBoardDragLeave}
+        onDrop={onBoardDrop}
         onDblClick={onRootDblClick}
         onContextMenu={(e: any) => {
           e.preventDefault();

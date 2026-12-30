@@ -993,7 +993,7 @@ test('canvas clipboard: an image declared png with JPEG bytes is dropped, siblin
 
 test('canvas read-only viewer cannot add text or image nodes', async ({ page }, testInfo) => {
   test.setTimeout(90_000);
-  const { slug, token, headers, secret } = await makeCanvasProject(`canvas-readonly-${testInfo.retry}`, [
+  const { slug, headers, secret } = await makeCanvasProject(`canvas-readonly-${testInfo.retry}`, [
     { id: 'seed-text', type: 'text', text: 'Seeded heading', x: 40, y: 80, w: 260, h: 64, color: 'blue' },
   ]);
   let viewerId: string | null = null;
@@ -1508,7 +1508,6 @@ test('canvas full programmer journey creates, formats, converts and reloads shap
   const { slug, token, headers } = await makeCanvasProject(`canvas-journey-${testInfo.retry}`);
   try {
     await openCanvasTab(page, slug, token);
-    const board = page.locator('.cn-board');
     await expect(page.locator('.cn-empty')).toBeVisible();
 
     // Empty board -> dblclick creates a note -> type -> Esc commits.
@@ -1586,6 +1585,365 @@ test('canvas full programmer journey creates, formats, converts and reloads shap
     });
     await expect(page.locator('.cn-node.note .cn-text')).toHaveText('Kickoff note');
     await expect(dbNode.locator('.cn-text')).toHaveText('Orders DB');
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas drag-drop image creates image node near drop point', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-drop-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+
+    const point = await boardPoint(page, 260, 180);
+    const pngBase64 = TINY_PNG.toString('base64');
+    await page.evaluate(
+      async ({ client, base64 }) => {
+        const root = document.querySelector('.canvas-root');
+        if (!root) throw new Error('canvas root missing');
+        const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+        const file = new File([bytes], 'drop.png', { type: 'image/png' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        const ev = new DragEvent('drop', { dataTransfer: dt, clientX: client.x, clientY: client.y, bubbles: true, cancelable: true });
+        root.dispatchEvent(ev);
+      },
+      { client: point.client, base64: pngBase64 }
+    );
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.filter((entry: { type: string }) => entry.type === 'image').length;
+    }, { timeout: 15_000 }).toBe(1);
+
+    const canvas = await readCanvasDoc(slug, headers);
+    const img = canvas.nodes.find((entry: { type: string }) => entry.type === 'image') as { x: number; y: number; w: number; h: number; src: string };
+    expect(String(img.src || '').startsWith('data:image/png')).toBe(true);
+    const cx = img.x + img.w / 2;
+    const cy = img.y + img.h / 2;
+    expect(Math.abs(cx - point.world.x), `image center x near drop point (got ${cx}, want ${point.world.x})`).toBeLessThan(120);
+    expect(Math.abs(cy - point.world.y), `image center y near drop point (got ${cy}, want ${point.world.y})`).toBeLessThan(120);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas drag-drop mixed files lands image and shows type notice', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-dropmix-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+
+    const point = await boardPoint(page, 300, 200);
+    const pngBase64 = TINY_PNG.toString('base64');
+    await page.evaluate(
+      async ({ client, base64 }) => {
+        const root = document.querySelector('.canvas-root');
+        if (!root) throw new Error('canvas root missing');
+        const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+        const png = new File([bytes], 'ok.png', { type: 'image/png' });
+        const txt = new File(['hello'], 'note.txt', { type: 'text/plain' });
+        const dt = new DataTransfer();
+        dt.items.add(png);
+        dt.items.add(txt);
+        const ev = new DragEvent('drop', { dataTransfer: dt, clientX: client.x, clientY: client.y, bubbles: true, cancelable: true });
+        root.dispatchEvent(ev);
+      },
+      { client: point.client, base64: pngBase64 }
+    );
+
+    await expect(page.locator('.cn-notice')).toContainText('not supported');
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.filter((entry: { type: string }) => entry.type === 'image').length;
+    }, { timeout: 15_000 }).toBe(1);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas drag-drop is ignored for read-only viewer', async ({ browser }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, headers, secret } = await makeCanvasProject(`canvas-dropro-${testInfo.retry}`, [
+    { id: 'seed-note', type: 'note', text: 'Locked', x: 40, y: 80, w: 220, h: 100, color: 'yellow' },
+  ]);
+  let viewerId: string | null = null;
+  let viewerCtx: Awaited<ReturnType<typeof browser.newContext>> | null = null;
+  try {
+    const viewerRes = await fetch(`${BASE}/api/users`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ username: `canvas-drop-viewer-${Date.now().toString(36)}`, password: 'Canvas-viewer-1', role: 'viewer' }),
+    });
+    expect(viewerRes.status, 'create a viewer member').toBe(201);
+    const viewer = await viewerRes.json();
+    viewerId = viewer.id;
+    const memberRes = await fetch(`${BASE}/api/projects/${slug}/members`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ userId: viewer.id, role: 'viewer' }),
+    });
+    expect(memberRes.status, 'add the viewer as a project member').toBe(200);
+    const viewerToken = jwt.sign(
+      { id: viewer.id, username: viewer.username, role: 'viewer', tv: viewer.tokenVersion || 0, jti: 'canvas-drop-viewer' },
+      secret,
+      { expiresIn: '10m' }
+    );
+
+    viewerCtx = await browser.newContext();
+    const viewerPage = await viewerCtx.newPage();
+    await openCanvasTab(viewerPage, slug, viewerToken);
+    await expect(viewerPage.locator('.cn-node[data-id="seed-note"]')).toBeVisible();
+
+    const box = await viewerPage.locator('.canvas-root').boundingBox();
+    expect(box, 'canvas root has a bounding box').not.toBeNull();
+    const pngBase64 = TINY_PNG.toString('base64');
+    await viewerPage.evaluate(
+      async ({ client, base64 }) => {
+        const root = document.querySelector('.canvas-root');
+        if (!root) throw new Error('canvas root missing');
+        const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+        const file = new File([bytes], 'drop.png', { type: 'image/png' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        const ev = new DragEvent('drop', { dataTransfer: dt, clientX: client.x, clientY: client.y, bubbles: true, cancelable: true });
+        root.dispatchEvent(ev);
+      },
+      { client: { x: box!.x + 300, y: box!.y + 200 }, base64: pngBase64 }
+    );
+
+    // Negative assertion without sleeps: poll for a few seconds that no image appears.
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes.filter((entry: { type: string }) => entry.type === 'image').length;
+    }, { timeout: 3000, intervals: [400, 500, 500, 600, 1000] }).toBe(0);
+    const canvas = await readCanvasDoc(slug, headers);
+    expect(canvas.nodes).toHaveLength(1);
+    expect(canvas.nodes[0].id).toBe('seed-note');
+  } finally {
+    if (viewerCtx) await viewerCtx.close().catch(() => undefined);
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+    if (viewerId) {
+      await fetch(`${BASE}/api/users/${viewerId}`, { method: 'DELETE', headers });
+    }
+  }
+});
+
+test('canvas two-client realtime sync propagates shape and text edits', async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-rt-${testInfo.retry}`, [
+    { id: 'rt-rect', type: 'shape', shape: 'rect', text: 'Original', x: 40, y: 80, w: 160, h: 120, color: 'yellow' },
+  ]);
+  let ctxA: Awaited<ReturnType<typeof browser.newContext>> | null = null;
+  let ctxB: Awaited<ReturnType<typeof browser.newContext>> | null = null;
+  try {
+    ctxA = await browser.newContext();
+    ctxB = await browser.newContext();
+    const pageA = await ctxA.newPage();
+    const pageB = await ctxB.newPage();
+    await openCanvasTab(pageA, slug, token);
+    await openCanvasTab(pageB, slug, token);
+
+    await expect(pageA.locator('.cn-node[data-id="rt-rect"]')).toBeVisible();
+    await expect(pageB.locator('.cn-node[data-id="rt-rect"]')).toBeVisible();
+
+    // A converts rect -> database; B must observe without reload.
+    await pageA.locator('.cn-node[data-id="rt-rect"]').click({ button: 'right' });
+    const ctxMenu = pageA.getByRole('menu', { name: 'Canvas menu' });
+    await expect(ctxMenu).toBeVisible();
+    await ctxMenu.getByRole('menuitem', { name: 'Database' }).click();
+
+    await expect.poll(async () => {
+      const cls = await pageB.locator('.cn-node[data-id="rt-rect"]').getAttribute('class');
+      return cls || '';
+    }, { timeout: 15_000 }).toContain('cn-shape-database');
+
+    // B edits text; A must observe without reload.
+    await pageB.locator('.cn-node[data-id="rt-rect"]').dblclick();
+    const editorB = pageB.locator('.cn-editor');
+    await expect(editorB).toBeVisible();
+    await editorB.fill('Edited by B');
+    await editorB.press('Enter');
+
+    await expect.poll(async () => {
+      return (await pageA.locator('.cn-node[data-id="rt-rect"] .cn-text').textContent())?.trim() || '';
+    }, { timeout: 15_000 }).toBe('Edited by B');
+
+    // Sanity: persisted doc reflects both edits.
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const node = canvas.nodes.find((entry: { id: string }) => entry.id === 'rt-rect');
+      return node ? { shape: node.shape, text: node.text } : null;
+    }, { timeout: 15_000 }).toEqual({ shape: 'database', text: 'Edited by B' });
+  } finally {
+    if (ctxA) await ctxA.close().catch(() => undefined);
+    if (ctxB) await ctxB.close().catch(() => undefined);
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas PNG export downloads PNG with valid signature and dimensions', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-export-${testInfo.retry}`, [
+    { id: 'ex-db', type: 'shape', shape: 'database', text: 'DB', x: 40, y: 80, w: 184, h: 132, color: 'blue' },
+    { id: 'ex-img', type: 'image', src: TINY_PNG_SRC, alt: 'tiny', x: 300, y: 90, w: 120, h: 90 },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-node[data-id="ex-db"]')).toBeVisible();
+    await expect(page.locator('.cn-node[data-id="ex-img"]')).toBeVisible();
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Export board as PNG' }).click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.png$/);
+
+    const filePath = await download.path();
+    expect(filePath, 'download path available').toBeTruthy();
+    const bytes = fs.readFileSync(filePath!);
+    // PNG signature
+    expect(Array.from(bytes.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    // IHDR chunk: length(4) + 'IHDR'(4) + width(4) + height(4)
+    const width = bytes.readUInt32BE(16);
+    const height = bytes.readUInt32BE(20);
+    expect(width).toBeGreaterThan(0);
+    expect(height).toBeGreaterThan(0);
+    // Pixel-perfect content not asserted (rasterized text/font varies by host).
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas multi-select applies color to all selected nodes and shows count', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-multisel-${testInfo.retry}`, [
+    { id: 'n1', type: 'note', text: 'One', x: 40, y: 80, w: 220, h: 100, color: 'yellow' },
+    { id: 'n2', type: 'note', text: 'Two', x: 320, y: 80, w: 220, h: 100, color: 'yellow' },
+    { id: 'n3', type: 'note', text: 'Three', x: 600, y: 80, w: 220, h: 100, color: 'yellow' },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-node[data-id="n1"]')).toBeVisible();
+
+    // Select all via keyboard (board must be focused, not an input).
+    await page.locator('.canvas-root').focus();
+    await page.keyboard.press('Control+a');
+    await expect(page.locator('.cn-node.cn-selected')).toHaveCount(3);
+
+    const countChip = page.locator('.cn-selected-count');
+    await expect(countChip).toBeVisible();
+    await expect(countChip).toContainText('3 selected');
+
+    // Scoped to selbar: per-node sticky color dots share the same aria-label.
+    await page.locator('.cn-selbar').getByRole('button', { name: 'blue color' }).click();
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.nodes
+        .filter((n: { id: string }) => ['n1', 'n2', 'n3'].includes(n.id))
+        .map((n: { id: string; color: string }) => ({ id: n.id, color: n.color }))
+        .sort((a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id));
+    }, { timeout: 15_000 }).toEqual([
+      { id: 'n1', color: 'blue' },
+      { id: 'n2', color: 'blue' },
+      { id: 'n3', color: 'blue' },
+    ]);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas keyboard connect (L then Enter on focused target) creates edge', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-kbdconnect-${testInfo.retry}`, [
+    { id: 'src', type: 'note', text: 'Source', x: 40, y: 80, w: 220, h: 100, color: 'yellow' },
+    { id: 'tgt', type: 'note', text: 'Target', x: 420, y: 80, w: 220, h: 100, color: 'blue' },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-node[data-id="src"]')).toBeVisible();
+
+    await page.locator('.cn-node[data-id="src"]').click();
+    await page.keyboard.press('l');
+
+    // Focus target node and complete via Enter (keyboard connect path).
+    await page.locator('.cn-node[data-id="tgt"]').focus();
+    await page.keyboard.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      return canvas.edges.map((e: { from: string; to: string }) => ({ from: e.from, to: e.to }));
+    }, { timeout: 15_000 }).toEqual([{ from: 'src', to: 'tgt' }]);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas T shortcut creates a text node', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-tshortcut-${testInfo.retry}`);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-empty')).toBeVisible();
+
+    // Focus the board root (not the placeholder button) so T is handled as a shortcut.
+    await page.locator('.canvas-root').focus();
+    await page.keyboard.press('t');
+
+    // A text node opens in edit mode.
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    await editor.fill('Shortcut text');
+    await editor.press('Enter');
+
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const texts = canvas.nodes.filter((n: { type: string }) => n.type === 'text');
+      return texts.map((n: { text: string }) => n.text);
+    }, { timeout: 15_000 }).toEqual(['Shortcut text']);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas live editor grow persists taller height before commit and shows Esc hint + 18px font', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-livegrow-${testInfo.retry}`, [
+    { id: 'grow-note', type: 'note', text: 'seed', x: 40, y: 80, w: 220, h: 100, color: 'yellow' },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+    const node = page.locator('.cn-node[data-id="grow-note"]');
+    await expect(node).toBeVisible();
+    await node.dblclick();
+
+    const editor = page.locator('.cn-editor');
+    await expect(editor).toBeVisible();
+    await expect(page.locator('.cn-editor-hint')).toContainText('Esc');
+
+    // Font select exposes 18px.
+    const fontOptions = await page.getByRole('combobox', { name: 'Text size' }).locator('option').evaluateAll((opts) =>
+      opts.map((o) => (o as HTMLOptionElement).value)
+    );
+    expect(fontOptions).toContain('18');
+
+    // Type long text WITHOUT committing (no Enter/Escape/blur).
+    const longText = Array.from({ length: 40 }, () => 'growth').join(' ');
+    await editor.fill(longText);
+
+    // Live-grow should persist a taller height before commit (autosave persists the rAF height patch).
+    await expect.poll(async () => {
+      const canvas = await readCanvasDoc(slug, headers);
+      const n = canvas.nodes.find((entry: { id: string }) => entry.id === 'grow-note');
+      return n?.h ?? 0;
+    }, { timeout: 15_000 }).toBeGreaterThan(100);
+
+    // Editor still open (no commit happened).
+    await expect(editor).toBeVisible();
   } finally {
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }
