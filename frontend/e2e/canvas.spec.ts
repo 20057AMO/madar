@@ -2135,7 +2135,16 @@ test('canvas programmer shapes render interior icon marks (cloud/api/queue/docum
     await expect(dbNode.locator('.cn-actor-mark')).toHaveCount(0);
 
     // Server status lights are CSS gradients (no DOM node) — presence of the shape body only.
-    await expect(page.locator('.cn-node[data-id="mk-server"] .cn-shape-body.cn-shape-server')).toBeVisible();
+    const serverBody = page.locator('.cn-node[data-id="mk-server"] .cn-shape-body.cn-shape-server');
+    await expect(serverBody).toBeVisible();
+    const serverStyle = await serverBody.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { backgroundImage: style.backgroundImage, backgroundColor: style.backgroundColor };
+    });
+    expect(serverStyle.backgroundImage).toContain('radial-gradient');
+    expect(serverStyle.backgroundImage).toContain('repeating-linear-gradient');
+    // Non-transparent: resolved rgb has alpha 1 (not rgba(0, 0, 0, 0)).
+    expect(serverStyle.backgroundColor.replace(/\s+/g, '')).toMatch(/^rgb\(\d+,\d+,\d+\)$|^rgba\(\d+,\d+,\d+,1\)$/);
   } finally {
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }

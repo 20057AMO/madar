@@ -4508,10 +4508,10 @@ iframe[data-kbd-focus] {
 .cn-node.cn-shape-kind:hover { box-shadow: none; }
 .cn-node.cn-shape-kind.cn-selected:hover { box-shadow: 0 0 0 1.5px rgba(125, 211, 252, 0.5), 0 0 22px rgba(125, 211, 252, 0.22), 0 6px 20px rgba(0, 0, 0, 0.45); }
 .cn-node.cn-shape-kind:not(.cn-selected):hover { border-style: dashed; border-color: var(--text-3); }
-.cn-node.c-yellow .cn-shape-body { background: #3a3122; }
-.cn-node.c-blue .cn-shape-body { background: #1f2b44; }
-.cn-node.c-red .cn-shape-body { background: #42232a; }
-.cn-node.c-green .cn-shape-body { background: #1c3329; }
+.cn-node.c-yellow .cn-shape-body { background-color: #3a3122; }
+.cn-node.c-blue .cn-shape-body { background-color: #1f2b44; }
+.cn-node.c-red .cn-shape-body { background-color: #42232a; }
+.cn-node.c-green .cn-shape-body { background-color: #1c3329; }
 .cn-shape-body.cn-shape-ellipse { border-radius: 50%; }
 .cn-shape-body.cn-shape-diamond { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .cn-shape-body.cn-shape-triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
@@ -4528,9 +4528,9 @@ iframe[data-kbd-focus] {
 .cn-shape-body.cn-shape-server {
   border-radius: 10px;
   background-image:
-    radial-gradient(circle at 9px 16.666%, var(--green) 3.5px, transparent 4.5px),
-    radial-gradient(circle at 9px 50%, var(--green) 3.5px, transparent 4.5px),
-    radial-gradient(circle at 9px 83.333%, var(--green) 3.5px, transparent 4.5px),
+    radial-gradient(circle at 14px 16.666%, var(--green) 4px, transparent 6px),
+    radial-gradient(circle at 14px 50%, var(--green) 4px, transparent 6px),
+    radial-gradient(circle at 14px 83.333%, var(--green) 4px, transparent 6px),
     repeating-linear-gradient(to bottom, transparent 0, transparent calc(33.33% - 2px), rgba(0, 0, 0, 0.3) calc(33.33% - 2px), rgba(0, 0, 0, 0.3) 33.33%);
 }
 .cn-shape-body.cn-shape-cloud { border-radius: 999px; }
