@@ -2104,3 +2104,74 @@ test('canvas frame font select is visible in selbar and persists fontSize', asyn
     await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
   }
 });
+
+test('canvas programmer shapes render interior icon marks (cloud/api/queue/document/actor), database none', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-marks-${testInfo.retry}`, [
+    { id: 'mk-db', type: 'shape', shape: 'database', text: 'DB', x: 40, y: 80, w: 184, h: 132, color: 'blue' },
+    { id: 'mk-cloud', type: 'shape', shape: 'cloud', text: 'Cloud', x: 280, y: 80, w: 180, h: 120, color: 'green' },
+    { id: 'mk-api', type: 'shape', shape: 'api', text: 'API', x: 520, y: 80, w: 160, h: 120, color: 'pink' },
+    { id: 'mk-queue', type: 'shape', shape: 'queue', text: 'Queue', x: 40, y: 280, w: 180, h: 110, color: 'yellow' },
+    { id: 'mk-doc', type: 'shape', shape: 'document', text: 'Doc', x: 280, y: 280, w: 160, h: 130, color: 'red' },
+    { id: 'mk-actor', type: 'shape', shape: 'actor', text: 'Actor', x: 520, y: 280, w: 120, h: 170, color: 'blue' },
+    { id: 'mk-server', type: 'shape', shape: 'server', text: 'Server', x: 720, y: 80, w: 160, h: 150, color: 'green' },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+
+    for (const id of ['mk-cloud', 'mk-api', 'mk-queue', 'mk-doc']) {
+      const mark = page.locator(`.cn-node[data-id="${id}"] .cn-shape-mark svg`);
+      await expect(mark).toBeVisible();
+      await expect(mark).toHaveCount(1);
+    }
+
+    const actorMark = page.locator('.cn-node[data-id="mk-actor"] .cn-actor-mark svg');
+    await expect(actorMark).toBeVisible();
+    await expect(actorMark).toHaveCount(1);
+
+    const dbNode = page.locator('.cn-node[data-id="mk-db"]');
+    await expect(dbNode).toBeVisible();
+    await expect(dbNode.locator('.cn-shape-mark')).toHaveCount(0);
+    await expect(dbNode.locator('.cn-actor-mark')).toHaveCount(0);
+
+    // Server status lights are CSS gradients (no DOM node) — presence of the shape body only.
+    await expect(page.locator('.cn-node[data-id="mk-server"] .cn-shape-body.cn-shape-server')).toBeVisible();
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});
+
+test('canvas PNG export of icon shapes downloads valid PNG', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const { slug, token, headers } = await makeCanvasProject(`canvas-export-icons-${testInfo.retry}`, [
+    { id: 'ex-cloud', type: 'shape', shape: 'cloud', text: 'Cloud', x: 40, y: 80, w: 180, h: 120, color: 'blue' },
+    { id: 'ex-api', type: 'shape', shape: 'api', text: 'API', x: 280, y: 80, w: 160, h: 120, color: 'green' },
+    { id: 'ex-queue', type: 'shape', shape: 'queue', text: 'Queue', x: 40, y: 260, w: 180, h: 110, color: 'yellow' },
+    { id: 'ex-doc', type: 'shape', shape: 'document', text: 'Doc', x: 280, y: 260, w: 160, h: 130, color: 'red' },
+    { id: 'ex-server', type: 'shape', shape: 'server', text: 'Server', x: 520, y: 120, w: 160, h: 150, color: 'blue' },
+  ]);
+  try {
+    await openCanvasTab(page, slug, token);
+    await expect(page.locator('.cn-node[data-id="ex-cloud"]')).toBeVisible();
+    await expect(page.locator('.cn-node[data-id="ex-server"]')).toBeVisible();
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Export board as PNG' }).click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.png$/);
+
+    const filePath = await download.path();
+    expect(filePath, 'download path available').toBeTruthy();
+    const bytes = fs.readFileSync(filePath!);
+    // PNG signature
+    expect(Array.from(bytes.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    // IHDR chunk: length(4) + 'IHDR'(4) + width(4) + height(4)
+    const width = bytes.readUInt32BE(16);
+    const height = bytes.readUInt32BE(20);
+    expect(width).toBeGreaterThan(0);
+    expect(height).toBeGreaterThan(0);
+  } finally {
+    await fetch(`${BASE}/api/projects/${slug}`, { method: 'DELETE', headers });
+  }
+});

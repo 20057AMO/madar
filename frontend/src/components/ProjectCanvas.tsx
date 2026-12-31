@@ -2727,6 +2727,76 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
           ctx.lineTo(x + n.w, y + n.h * fy);
           ctx.stroke();
         }
+        ctx.fillStyle = 'rgba(74, 222, 128, 0.9)';
+        for (const fy of [1 / 6, 1 / 2, 5 / 6]) {
+          ctx.beginPath();
+          ctx.arc(x + 10, y + n.h * fy, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+        for (const fy of [1 / 6, 1 / 2, 5 / 6]) {
+          ctx.fillRect(x + n.w - 24, y + n.h * fy - 2, 12, 4);
+        }
+      }
+      if (n.type === 'shape' && (n.shape === 'cloud' || n.shape === 'api' || n.shape === 'queue' || n.shape === 'document')) {
+        const icx = x + n.w / 2;
+        const icy = y + n.h / 2;
+        ctx.save();
+        ctx.clip();
+        if (n.shape === 'cloud') {
+          const s = Math.min(n.w, n.h) * 0.52;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+          ctx.lineWidth = Math.max(1.5, s * 0.045);
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(icx - s * 0.5, icy + s * 0.22);
+          ctx.quadraticCurveTo(icx - s * 0.56, icy - s * 0.05, icx - s * 0.3, icy - s * 0.09);
+          ctx.quadraticCurveTo(icx - s * 0.1, icy - s * 0.36, icx + s * 0.12, icy - s * 0.28);
+          ctx.quadraticCurveTo(icx + s * 0.38, icy - s * 0.26, icx + s * 0.44, icy + s * 0.02);
+          ctx.quadraticCurveTo(icx + s * 0.58, icy + s * 0.1, icx + s * 0.48, icy + s * 0.22);
+          ctx.closePath();
+          ctx.stroke();
+        } else if (n.shape === 'api') {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+          ctx.font = `bold ${Math.max(10, Math.round(n.h * 0.28))}px monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('</>', icx, icy);
+        } else if (n.shape === 'queue') {
+          const barW = n.w * 0.36;
+          const barH = Math.max(3, n.h * 0.06);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+          for (const off of [-0.16, 0, 0.16]) {
+            ctx.fillRect(icx - barW / 2, icy + n.h * off - barH / 2, barW, barH);
+          }
+        } else {
+          const dw = n.w * 0.4;
+          const dh = n.h * 0.64;
+          const dx = icx - dw / 2;
+          const dy = icy - dh / 2;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(dx, dy);
+          ctx.lineTo(dx + dw * 0.72, dy);
+          ctx.lineTo(dx + dw, dy + dh * 0.22);
+          ctx.lineTo(dx + dw, dy + dh);
+          ctx.lineTo(dx, dy + dh);
+          ctx.closePath();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(dx + dw * 0.72, dy);
+          ctx.lineTo(dx + dw * 0.72, dy + dh * 0.22);
+          ctx.lineTo(dx + dw, dy + dh * 0.22);
+          ctx.stroke();
+          for (const fy of [0.45, 0.62]) {
+            ctx.beginPath();
+            ctx.moveTo(dx + dw * 0.18, dy + dh * fy);
+            ctx.lineTo(dx + dw * 0.82, dy + dh * fy);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
       }
       if (n.type === 'image') {
         const img = loadedImages.get(n.id);
@@ -3730,6 +3800,11 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                 )}
                 {n.type === 'shape' && n.shape === 'actor' && (
                   <div class="cn-actor-mark" aria-hidden="true"><User width={72} height={72} /></div>
+                )}
+                {n.type === 'shape' && (n.shape === 'cloud' || n.shape === 'api' || n.shape === 'queue' || n.shape === 'document') && (
+                  <div class="cn-shape-mark" aria-hidden="true">
+                    {n.shape === 'cloud' ? <Cloud width={64} height={64} /> : n.shape === 'api' ? <Braces width={64} height={64} /> : n.shape === 'queue' ? <Rows3 width={64} height={64} /> : <FileText width={64} height={64} />}
+                  </div>
                 )}
                 {n.type === 'image' ? (
                   <img class="cn-image" src={n.src} alt={n.alt ?? ''} draggable={false} />
