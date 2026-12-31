@@ -3220,6 +3220,7 @@ export function ProjectCanvas({ slug, readOnly }: { slug: string; readOnly?: boo
                   <div><dt><kbd dir="ltr">Ctrl / ⌘ + A</kbd></dt><dd>{t('canvas.shortcutSelectAll')}</dd></div>
                   <div><dt><kbd dir="ltr">N</kbd></dt><dd>{t('canvas.shortcutNewNote')}</dd></div>
                   <div><dt><kbd dir="ltr">C</kbd></dt><dd>{t('canvas.shortcutNewCard')}</dd></div>
+                  <div><dt><kbd dir="ltr">T</kbd></dt><dd>{t('canvas.addText')}</dd></div>
                   <div><dt><kbd dir="ltr">L</kbd></dt><dd>{t('canvas.shortcutConnect')}</dd></div>
                   <div><dt><kbd dir="ltr">← ↑ → ↓</kbd></dt><dd>{t('canvas.shortcutMove')}</dd></div>
                   <div><dt><kbd dir="ltr">Shift + Arrow</kbd></dt><dd>{t('canvas.shortcutMoveFast')}</dd></div>
