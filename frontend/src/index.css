@@ -3440,6 +3440,16 @@ iframe[data-kbd-focus] {
   contain: strict;
 }
 .canvas-root.cn-panning { cursor: grabbing; }
+.canvas-root.cn-drop-active::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  pointer-events: none;
+  z-index: 50;
+}
 .canvas-wrap.cn-fullscreen {
   position: fixed;
   inset: 0;
@@ -3545,6 +3555,8 @@ iframe[data-kbd-focus] {
   z-index: 200;
   min-width: 205px;
   max-width: 230px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -3575,6 +3587,7 @@ iframe[data-kbd-focus] {
 .cn-ctx-danger:hover { background: rgba(248, 113, 113, 0.15); color: var(--danger); }
 .cn-ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 .cn-ctx-label { font-size: 0.7rem; color: var(--text-3); padding: 4px 8px 0; }
+.cn-ctx-item[aria-current="true"] { font-weight: 700; background: var(--bg-3); color: var(--text); }
 .cn-ctx-colors { display: flex; gap: 6px; padding: 4px 8px 6px; }
 .cn-ctx-select { margin: 2px 8px 6px; }
 
@@ -4104,9 +4117,18 @@ iframe[data-kbd-focus] {
 .cn-selbar {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
   gap: 4px;
   padding: 3px 6px;
   border-radius: var(--radius-sm);
+}
+.cn-selected-count {
+  background: var(--bg-3);
+  border: 1px solid var(--border-2);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
 }
 .cn-selbar-edge { gap: 6px; }
 .cn-edge-label-input {
@@ -4165,6 +4187,13 @@ iframe[data-kbd-focus] {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
+@media (hover: none) and (pointer: coarse) {
+  .cn-selbar .cn-format-select { height: 44px; min-width: 76px; font-size: 0.85rem; }
+  .cn-selbar .cn-align-btn { width: 44px; height: 44px; }
+  .cn-selbar .cn-tb-btn { min-width: 44px; min-height: 44px; }
+  .cn-selbar .cn-dot { position: relative; width: 20px; height: 20px; }
+  .cn-selbar .cn-dot::after { content: ''; position: absolute; inset: -12px; }
+}
 .cn-dot {
   width: 14px;
   height: 14px;
@@ -4176,7 +4205,8 @@ iframe[data-kbd-focus] {
   padding: 0;
 }
 .cn-dot:hover { opacity: 1; transform: scale(1.12); }
-.cn-dot.s { width: 11px; height: 11px; }
+.cn-dot.s { width: 11px; height: 11px; position: relative; }
+.cn-dot.s::after { content: ''; position: absolute; inset: -6px; }
 .cn-dot-active { opacity: 1; border-color: #fff; }
 .cn-dot.c-yellow { background: #fbbf24; }
 .cn-dot.c-blue { background: #3b82f6; }
@@ -4225,6 +4255,8 @@ iframe[data-kbd-focus] {
   border-radius: 12px;
   padding: 6px;
   min-width: 190px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   box-shadow: 0 10px 34px rgba(0, 0, 0, 0.5);
   animation: dialogIn 0.14s cubic-bezier(0.2, 0.8, 0.3, 1) both;
   display: none;
@@ -4341,6 +4373,32 @@ iframe[data-kbd-focus] {
   fill: none;
   pointer-events: stroke;
   cursor: pointer;
+  transition: none;
+}
+/* Fat invisible hit path (rendered first, under the visible line): CSS must
+   beat the presentation attribute, so transparency lives here, not only in
+   the stroke="" attribute. */
+.cn-edge-hit {
+  stroke: transparent;
+  stroke-width: 16px;
+  pointer-events: stroke;
+  cursor: pointer;
+  transition: none;
+}
+.cn-edge-line { transition: none; pointer-events: none; }
+.cn-edge-inline-editor {
+  position: absolute;
+  z-index: 30;
+  width: min(200px, 44vw);
+  height: 30px;
+  padding: 0 8px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--border-2);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: 0.72rem;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
 }
 .cn-edge-label {
   fill: var(--text);
@@ -4375,6 +4433,15 @@ iframe[data-kbd-focus] {
 }
 .cn-node.cn-connect-src { outline: 2px dashed #7dd3fc; outline-offset: 2px; }
 .cn-node.cn-connectable { outline: 2px dashed #fbbf24; outline-offset: 2px; }
+.canvas-root:focus-visible,
+.cn-node:focus-visible,
+.cn-add-item:focus-visible,
+.cn-ctx-item:focus-visible,
+.cn-port:focus-visible,
+.cn-resize-handle:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
 
 .cn-resize-handle {
   position: absolute;
@@ -4386,6 +4453,7 @@ iframe[data-kbd-focus] {
   z-index: 5;
   touch-action: none;
 }
+.cn-resize-handle::after { content: ''; position: absolute; inset: -6px; }
 .cn-resize-handle::before {
   content: '';
   position: absolute;
@@ -4404,6 +4472,122 @@ iframe[data-kbd-focus] {
 .cn-node.c-blue { background: #1f2b44; border-color: #2f4a7a; }
 .cn-node.c-red { background: #42232a; border-color: #7a3640; }
 .cn-node.c-green { background: #1c3329; border-color: #2f5c41; }
+
+.cn-node.text { background: transparent; }
+.cn-node.text:not(.cn-selected) { border-color: transparent; }
+.cn-node.text:hover { box-shadow: none; }
+.cn-node.text.cn-selected:hover { box-shadow: 0 0 0 1.5px rgba(125, 211, 252, 0.5), 0 0 22px rgba(125, 211, 252, 0.22), 0 6px 20px rgba(0, 0, 0, 0.45); }
+.cn-node.text:not(.cn-selected):hover { border-style: dashed; border-color: var(--text-3); }
+.cn-node.frame {
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
+  border-style: dashed;
+}
+.cn-node.image {
+  padding: 0;
+  background: var(--panel);
+  border-color: var(--border-2);
+  overflow: hidden;
+}
+.cn-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+  pointer-events: none;
+  user-select: none;
+}
+.cn-image-input { display: none; }
+.cn-shape-body {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.cn-node.cn-shape-kind { background: transparent; }
+.cn-node.cn-shape-kind:not(.cn-selected) { border-color: transparent; }
+.cn-node.cn-shape-kind:hover { box-shadow: none; }
+.cn-node.cn-shape-kind.cn-selected:hover { box-shadow: 0 0 0 1.5px rgba(125, 211, 252, 0.5), 0 0 22px rgba(125, 211, 252, 0.22), 0 6px 20px rgba(0, 0, 0, 0.45); }
+.cn-node.cn-shape-kind:not(.cn-selected):hover { border-style: dashed; border-color: var(--text-3); }
+.cn-node.c-yellow .cn-shape-body { background-color: #3a3122; }
+.cn-node.c-blue .cn-shape-body { background-color: #1f2b44; }
+.cn-node.c-red .cn-shape-body { background-color: #42232a; }
+.cn-node.c-green .cn-shape-body { background-color: #1c3329; }
+.cn-shape-body.cn-shape-ellipse { border-radius: 50%; }
+.cn-shape-body.cn-shape-diamond { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.cn-shape-body.cn-shape-triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.cn-shape-body.cn-shape-database { border-radius: 50% / 11%; }
+.cn-shape-body.cn-shape-database::before {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 22%;
+  border-radius: 50%;
+  background: inherit;
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+}
+.cn-shape-body.cn-shape-server {
+  border-radius: 10px;
+  background-image:
+    radial-gradient(circle at 14px 16.666%, var(--green) 4px, transparent 6px),
+    radial-gradient(circle at 14px 50%, var(--green) 4px, transparent 6px),
+    radial-gradient(circle at 14px 83.333%, var(--green) 4px, transparent 6px),
+    repeating-linear-gradient(to bottom, transparent 0, transparent calc(33.33% - 2px), rgba(0, 0, 0, 0.3) calc(33.33% - 2px), rgba(0, 0, 0, 0.3) 33.33%);
+}
+.cn-shape-body.cn-shape-cloud { border-radius: 999px; }
+.cn-shape-body.cn-shape-cloud::before,
+.cn-shape-body.cn-shape-cloud::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  background: inherit;
+}
+.cn-shape-body.cn-shape-cloud::before { width: 46%; aspect-ratio: 1; left: 14%; top: -16%; }
+.cn-shape-body.cn-shape-cloud::after { width: 34%; aspect-ratio: 1; right: 10%; top: -8%; }
+.cn-shape-body.cn-shape-api { clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%); }
+.cn-shape-body.cn-shape-queue { clip-path: polygon(18% 0, 100% 0, 82% 100%, 0 100%); }
+.cn-shape-body.cn-shape-document {
+  clip-path: polygon(0 0, 100% 0, 100% 88%, 87% 96%, 75% 89%, 62% 97%, 50% 90%, 37% 96%, 25% 89%, 12% 96%, 0 89%);
+}
+.cn-shape-body.cn-shape-actor { border-radius: 20px; }
+.cn-actor-mark {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: var(--text-3);
+  opacity: 0.35;
+}
+.cn-shape-mark {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: var(--text-3);
+  opacity: 0.32;
+  overflow: hidden;
+}
+.cn-shape-mark svg {
+  width: 64px;
+  height: 64px;
+  max-width: 52%;
+  max-height: 62%;
+  flex: 0 0 auto;
+}
+.cn-node.cn-shape-kind .cn-text { position: relative; }
+.cn-shape-diamond .cn-text { padding-top: 24%; padding-inline: 16%; }
+.cn-shape-triangle .cn-text { padding-top: 32%; padding-inline: 20%; }
+.cn-shape-database .cn-text { padding-top: 20%; padding-inline: 14%; }
+.cn-shape-server .cn-text { padding-inline: 10%; }
+.cn-shape-cloud .cn-text { padding-top: 24%; padding-inline: 18%; }
+.cn-shape-api .cn-text { padding-top: 8%; padding-inline: 22%; }
+.cn-shape-queue .cn-text { padding-inline: 18%; }
+.cn-shape-document .cn-text { padding-inline: 12%; padding-bottom: 12%; }
+.cn-shape-actor .cn-text { padding-inline: 12%; }
+.cn-minimap-node.cn-minimap-image { fill: var(--text-3); stroke: var(--border-2); }
 
 .cn-text {
   flex: 1;
@@ -4467,7 +4651,7 @@ iframe[data-kbd-focus] {
   color: var(--text);
   border: 1px solid #7dd3fc;
   border-radius: 6px;
-  padding: 7px 9px;
+  padding: 7px 9px 28px;
   font: inherit;
   text-align: inherit;
   line-height: 1.4;
@@ -4485,6 +4669,22 @@ iframe[data-kbd-focus] {
   outline-offset: 2px;
   box-shadow: 0 0 0 5px rgba(125, 211, 252, 0.25);
 }
+.cn-node.frame .cn-editor { bottom: auto; height: auto; }
+.cn-editor-hint {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  z-index: 3;
+  pointer-events: none;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cn-node.frame .cn-editor-hint { bottom: auto; top: 52px; }
 
 .cn-empty {
   position: absolute;

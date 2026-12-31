@@ -81,7 +81,7 @@
 
 ### Plan visually
 
-Shape ideas into notes, task cards, and connected workflows on a project canvas. Collaborate live, keep decisions close to the work, and give your team a shared view of what comes next.
+Shape ideas into notes, task cards, programmer shapes (database, server, cloud, API, queue, document, actor), text and image nodes — drag an image file onto the board to place it — and labeled, size-adjustable arrows on a project canvas. Collaborate live, keep decisions close to the work, and give your team a shared view of what comes next.
 
 ### Code from your browser
 

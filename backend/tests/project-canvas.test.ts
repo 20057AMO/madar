@@ -1,5 +1,8 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { register } from 'node:module';
 import jwt from 'jsonwebtoken';
 import WebSocket from 'ws';
@@ -11,9 +14,14 @@ register(new URL('./ts-ext-resolve.mjs', import.meta.url).href);
 const {
   applyCanvasOps,
   formatCanvasForContext,
+  loadCanvas,
+  saveCanvas,
   EDGE_LABEL_MAX,
   MAX_EDGES,
   MAX_FRAMES,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_DATA_URL,
+  MAX_IMAGES,
   MAX_NODES,
   MAX_SECTIONS,
   MAX_TEXT,
@@ -51,7 +59,7 @@ const edge = (id: string, from: string, to: string, label?: string) => ({
 const shapeNode = (
   id: string,
   text: string,
-  kind: 'rect' | 'ellipse' | 'diamond' = 'rect',
+  kind: CanvasShapeKind = 'rect',
   over: Record<string, unknown> = {}
 ): any => ({
   id,
@@ -74,6 +82,44 @@ const frameNode = (id: string, text: string, over: Record<string, unknown> = {})
   y: 0,
   w: 600,
   h: 400,
+  color: 'blue',
+  ...over,
+});
+
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_SIG = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+const WEBP_SIG = Buffer.from('RIFF\0\0\0\0WEBP', 'latin1');
+const dataUrl = (mime: string, bytes: Buffer): string =>
+  `data:image/${mime};base64,${bytes.toString('base64')}`;
+const pngSrc = (bytes = 'canvas-fixture-png'): string =>
+  dataUrl('png', Buffer.concat([PNG_SIG, Buffer.from(bytes)]));
+const jpegSrc = (bytes = 'canvas-fixture-jpeg'): string =>
+  dataUrl('jpeg', Buffer.concat([JPEG_SIG, Buffer.from(bytes)]));
+const gifSrc = (bytes = 'canvas-fixture-gif', version: 'GIF87a' | 'GIF89a' = 'GIF89a'): string =>
+  dataUrl('gif', Buffer.concat([Buffer.from(version, 'ascii'), Buffer.from(bytes)]));
+const webpSrc = (bytes = 'canvas-fixture-webp'): string =>
+  dataUrl('webp', Buffer.concat([WEBP_SIG, Buffer.from(bytes)]));
+
+const imageNode = (id: string, src: string = pngSrc(), over: Record<string, unknown> = {}): any => ({
+  id,
+  type: 'image',
+  src,
+  alt: 'Fixture image',
+  x: 40,
+  y: 80,
+  w: 240,
+  h: 160,
+  ...over,
+});
+
+const textNode = (id: string, text: string, over: Record<string, unknown> = {}): any => ({
+  id,
+  type: 'text',
+  text,
+  x: 40,
+  y: 80,
+  w: 260,
+  h: 64,
   color: 'blue',
   ...over,
 });
@@ -815,7 +861,7 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
       nodes: [
         frameNode('f-outer', 'Outer', { x: 0, y: 0, w: 900, h: 700 }),
         frameNode('f-inner', 'Inner', { x: 100, y: 100, w: 400, h: 300, parent: 'f-outer' }),
-        shapeNode('s-circle', 'Review', 'ellipse', { x: 150, y: 150, w: 100, h: 80, parent: 'f-inner', color: 'red' }),
+        shapeNode('s-circle', 'Review', 'database', { x: 150, y: 150, w: 100, h: 80, parent: 'f-inner', color: 'red' }),
         node('n-root', 'Root note', { parent: 'f-inner', done: false }),
       ],
       edges: [edge('e-label', 'n-root', 's-circle', 'flows to deploy')],
@@ -854,8 +900,10 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
   test('shape/frame writes reject invalid shape, parent, cycle, depth, containment and frame cap', async () => {
     const slug = await createTestProject('cv-shape-bad');
 
+    // Classic shapes (triangle/ellipse/diamond) are no longer accepted in strict saves;
+    // a bogus kind is still rejected with the same contract error.
     const badShape = await api('PUT', `/projects/${slug}/canvas`, {
-      nodes: [shapeNode('s1', 'x', 'triangle' as unknown as CanvasShapeKind, { x: 0, y: 0, w: 60, h: 60 })],
+      nodes: [shapeNode('s1', 'x', 'hexagon' as unknown as CanvasShapeKind, { x: 0, y: 0, w: 60, h: 60 })],
       edges: [],
     });
     assert.strictEqual(badShape.status, 400);
@@ -1028,7 +1076,7 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
     const saved = await api('PUT', `/projects/${slug}/canvas`, {
       nodes: [
         frameNode('mf', 'Sprint 4', { x: 0, y: 0, w: 800, h: 600 }),
-        shapeNode('ms', 'Blocked on API', 'diamond', { x: 100, y: 100, w: 100, h: 80, parent: 'mf' }),
+        shapeNode('ms', 'Blocked on API', 'database', { x: 100, y: 100, w: 100, h: 80, parent: 'mf' }),
         node('mn', 'Legacy note'),
         node('mc', 'Legacy card', { type: 'card', done: true }),
       ],
@@ -1039,14 +1087,14 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
     const mirror = await api('GET', `/projects/${slug}/file?path=WSD_CANVAS.md`);
     assert.strictEqual(mirror.status, 200, `mirror: ${JSON.stringify(mirror.json)}`);
     assert.match(mirror.json.content, /^- \[frame: Sprint 4\]$/m);
-    assert.match(mirror.json.content, /^- \[shape:diamond\] Blocked on API in Sprint 4$/m);
+    assert.match(mirror.json.content, /^- \[shape:database\] Blocked on API in Sprint 4$/m);
     assert.match(mirror.json.content, /^- \[note\] Legacy note$/m);
     assert.match(mirror.json.content, /^- \[done\] Legacy card$/m);
 
     const ctx = await api('GET', `/chat/context?project=${slug}`);
     assert.strictEqual(ctx.status, 200, `context: ${JSON.stringify(ctx.json)}`);
     assert.match(ctx.json.text, /- \[frame: Sprint 4\]/);
-    assert.match(ctx.json.text, /- \[shape:diamond\] Blocked on API in Sprint 4/);
+    assert.match(ctx.json.text, /- \[shape:database\] Blocked on API in Sprint 4/);
     assert.match(ctx.json.text, /- \[note\] Legacy note/);
     assert.match(ctx.json.text, /- \[done\] Legacy card/);
 
@@ -1060,6 +1108,229 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
     const formatted = formatCanvasForContext(cappedSlug);
     assert.ok(formatted.startsWith('[Planning canvas]'));
     assert.ok(formatted.length <= 1501, `context cap: ${formatted.length}`);
+  });
+
+  test('Miro extension round-trip: text/image/cloud-shape/frame nodes preserve their fields', async () => {
+    const slug = await createTestProject('cv-miro-roundtrip');
+    const imgSrc = pngSrc('roundtrip-image-bytes');
+    const doc = {
+      version: 1,
+      nodes: [
+        textNode('mx-text', 'Standalone heading', { x: 40, y: 40, fontSize: 20, textAlign: 'center', section: 'sec-mx' }),
+        shapeNode('mx-cloud', 'Careful', 'cloud', { x: 340, y: 40, w: 160, h: 120, color: 'red' }),
+        frameNode('mx-frame', 'Sprint Frame', { x: 0, y: 200, w: 800, h: 400, color: 'green' }),
+        imageNode('mx-img', imgSrc, { alt: 'Launch chart', x: 100, y: 260, parent: 'mx-frame' }),
+        textNode('mx-text-in', 'Inside the frame', { x: 400, y: 280, parent: 'mx-frame' }),
+      ],
+      edges: [edge('mx-e1', 'mx-text', 'mx-cloud'), edge('mx-e2', 'mx-img', 'mx-text-in')],
+      sections: [{ id: 'sec-mx', name: 'Miro', color: 'blue' }],
+      updatedAt: null,
+    };
+    const saved = await api('PUT', `/projects/${slug}/canvas`, doc);
+    assert.strictEqual(saved.status, 200, `put: ${JSON.stringify(saved.json)}`);
+
+    // Reload persistence: a GET returns the same normalized board.
+    const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+    const byId = (id: string) => got.nodes.find((n: any) => n.id === id);
+    assert.deepStrictEqual(byId('mx-text'), {
+      id: 'mx-text', type: 'text', text: 'Standalone heading', x: 40, y: 40, w: 260, h: 64,
+      color: 'blue', section: 'sec-mx', fontSize: 20, textAlign: 'center',
+    });
+    assert.strictEqual(byId('mx-cloud').type, 'shape');
+    assert.strictEqual(byId('mx-cloud').shape, 'cloud');
+    assert.strictEqual(byId('mx-cloud').color, 'red');
+    assert.strictEqual(byId('mx-frame').type, 'frame');
+    assert.strictEqual(byId('mx-frame').text, 'Sprint Frame');
+    assert.deepStrictEqual(byId('mx-img'), {
+      id: 'mx-img', type: 'image', src: imgSrc, alt: 'Launch chart', x: 100, y: 260, w: 240, h: 160, parent: 'mx-frame',
+    });
+    assert.strictEqual(byId('mx-text-in').parent, 'mx-frame');
+    assert.strictEqual(got.edges.length, 2, 'edges touching text/image nodes survive');
+    assert.strictEqual(got.sections[0].name, 'Miro');
+    assert.strictEqual(got.updatedAt, saved.json.updatedAt, 'GET returns the saved stamp');
+  });
+
+  test('classic shape kind (triangle) is rejected in strict save and does not clobber the board', async () => {
+    const slug = await createTestProject('cv-triangle');
+    // Seed a valid board first so we can prove the rejected save doesn't clobber it.
+    const seed = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [shapeNode('seed-1', 'Keep', 'database', { x: 0, y: 0, w: 160, h: 120 })],
+      edges: [],
+    });
+    assert.strictEqual(seed.status, 200, `seed: ${JSON.stringify(seed.json)}`);
+
+    const tri = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [shapeNode('tri-1', 'Pointy', 'triangle' as unknown as CanvasShapeKind, { x: 0, y: 0, w: 160, h: 120 })],
+      edges: [],
+    });
+    assert.strictEqual(tri.status, 400, 'triangle rejected in strict save');
+    assert.match(String(tri.json.error), /shape nodes require shape/);
+
+    const bogus = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [shapeNode('hex-1', 'Nope', 'hexagon' as unknown as CanvasShapeKind, { x: 0, y: 0, w: 160, h: 120 })],
+      edges: [],
+    });
+    assert.strictEqual(bogus.status, 400, 'bogus shape kind rejected');
+    assert.match(String(bogus.json.error), /shape nodes require shape/);
+    const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(got.nodes[0].id, 'seed-1', 'rejected save never clobbers the stored board');
+    assert.strictEqual(got.nodes[0].shape, 'database');
+  });
+
+  test('image src matrix: png/jpeg/webp/gif data URLs accepted, svg/https/malformed/oversized rejected without clobbering', async () => {
+    const slug = await createTestProject('cv-img-src');
+    const validByMime: Record<string, string> = {
+      png: pngSrc('matrix-image-bytes'),
+      jpeg: jpegSrc('matrix-image-bytes'),
+      webp: webpSrc('matrix-image-bytes'),
+      gif: gifSrc('matrix-image-bytes'),
+    };
+    let lastValidSrc = '';
+    for (const [mime, src] of Object.entries(validByMime)) {
+      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-1', src)], edges: [] });
+      assert.strictEqual(put.status, 200, `${mime} data URL accepted: ${JSON.stringify(put.json)}`);
+      assert.strictEqual(put.json.nodes[0].src, src);
+      lastValidSrc = src;
+    }
+
+    // Canonical short payloads (zero unused trailing bits) are no longer
+    // sufficient on their own: the decoded bytes must also carry a valid
+    // signature for the declared mime, so these short non-image payloads
+    // are refused exactly like any other invalid src.
+    const invalid: Array<[string, string]> = [
+      ['canonical short payload AA==', 'data:image/png;base64,AA=='],
+      ['canonical short payload AAA=', 'data:image/png;base64,AAA='],
+      ['canonical short payload AAAA', 'data:image/png;base64,AAAA'],
+      ['svg data URL', `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')}`],
+      ['remote https URL', 'https://example.com/diagram.png'],
+      ['malformed base64', 'data:image/png;base64,!!!not-base64!!!'],
+      ['empty payload', 'data:image/png;base64,'],
+      ['non-canonical trailing bits AB==', 'data:image/png;base64,AB=='],
+      ['non-canonical trailing bits AAB=', 'data:image/png;base64,AAB='],
+      ['decoded over 1 MiB', dataUrl('png', Buffer.concat([PNG_SIG, Buffer.alloc(MAX_IMAGE_BYTES + 1 - PNG_SIG.length, 0x61)]))],
+      ['data URL over char cap', `data:image/png;base64,${'A'.repeat(MAX_IMAGE_DATA_URL)}`],
+    ];
+    for (const [label, src] of invalid) {
+      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-bad', src)], edges: [] });
+      assert.strictEqual(put.status, 400, `${label} rejected`);
+      assert.match(String(put.json.error), /image nodes require a valid image data URL/, `${label} error`);
+      const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+      assert.strictEqual(got.nodes.length, 1, `${label}: stored board untouched`);
+      assert.strictEqual(got.nodes[0].src, lastValidSrc, `${label}: previous image preserved`);
+    }
+  });
+
+  test('image signature pins: mismatched mime/bytes, partial PNG and RIFF-only WebP rejected; GIF87a and GIF89a accepted', async () => {
+    const slug = await createTestProject('cv-img-signatures');
+    const seed = pngSrc('signature-seed');
+    const seeded = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-1', seed)], edges: [] });
+    assert.strictEqual(seeded.status, 200, `seed: ${JSON.stringify(seeded.json)}`);
+
+    const jpegBytesAsPng = dataUrl('png', Buffer.concat([JPEG_SIG, Buffer.from('jpeg-bytes')]));
+    const pngBytesAsJpeg = dataUrl('jpeg', Buffer.concat([PNG_SIG, Buffer.from('png-bytes')]));
+    const riffOnly11 = dataUrl('webp', Buffer.from('RIFF0000000', 'ascii'));
+    const riffMissingWebp = dataUrl('webp', Buffer.from('RIFF00000000JUNK', 'ascii'));
+    const partialPng7 = dataUrl('png', PNG_SIG.subarray(0, 7));
+    const bad: Array<[string, string]> = [
+      ['declared png with JPEG bytes', jpegBytesAsPng],
+      ['declared jpeg with PNG bytes', pngBytesAsJpeg],
+      ['11-byte RIFF-only WebP', riffOnly11],
+      ['WebP missing WEBP chunk', riffMissingWebp],
+      ['7-byte partial PNG signature', partialPng7],
+    ];
+    for (const [label, src] of bad) {
+      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-bad', src)], edges: [] });
+      assert.strictEqual(put.status, 400, `${label} rejected`);
+      assert.match(String(put.json.error), /image nodes require a valid image data URL/, `${label} error`);
+      const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+      assert.strictEqual(got.nodes.length, 1, `${label}: stored board untouched`);
+      assert.strictEqual(got.nodes[0].src, seed, `${label}: previous image preserved`);
+    }
+
+    for (const [label, src] of [
+      ['GIF87a', gifSrc('gif87', 'GIF87a')],
+      ['GIF89a', gifSrc('gif89', 'GIF89a')],
+    ] as Array<[string, string]>) {
+      const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [imageNode('img-1', src)], edges: [] });
+      assert.strictEqual(put.status, 200, `${label} accepted: ${JSON.stringify(put.json)}`);
+      assert.strictEqual(put.json.nodes[0].src, src);
+    }
+  });
+
+  test('image cap: seventh image rejected in strict save and via node-add op, board unchanged', async () => {
+    const slug = await createTestProject('cv-img-cap');
+    const six = Array.from({ length: MAX_IMAGES }, (_, i) => imageNode(`cap-img-${i}`, pngSrc(`cap-${i}`)));
+    const atCap = await api('PUT', `/projects/${slug}/canvas`, { nodes: six, edges: [] });
+    assert.strictEqual(atCap.status, 200, `at cap: ${JSON.stringify(atCap.json)}`);
+    assert.strictEqual(atCap.json.nodes.filter((n: any) => n.type === 'image').length, MAX_IMAGES);
+
+    const seventh = imageNode('cap-img-extra', pngSrc('cap-extra'));
+    const overCap = await api('PUT', `/projects/${slug}/canvas`, { nodes: [...six, seventh], edges: [] });
+    assert.strictEqual(overCap.status, 400, 'strict save over the image cap rejected');
+    assert.strictEqual(overCap.json.error, `Too many canvas images (max ${MAX_IMAGES})`);
+
+    const viaOp = await api('POST', `/projects/${slug}/canvas/ops`, { ops: [{ op: 'node-add', node: seventh }] });
+    assert.strictEqual(viaOp.status, 400, 'node-add over the image cap rejected');
+    assert.strictEqual(viaOp.json.error, `Too many canvas images (max ${MAX_IMAGES})`);
+
+    const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+    assert.strictEqual(got.nodes.length, MAX_IMAGES, 'neither refusal persisted a seventh image');
+    assert.ok(!got.nodes.some((n: any) => n.id === 'cap-img-extra'));
+  });
+
+  test('foreign fields on an image node are stripped on round-trip (no text/color/done/shape/align leaking through)', async () => {
+    const slug = await createTestProject('cv-img-foreign');
+    const dirty = imageNode('foreign-1', pngSrc('foreign-bytes'), {
+      text: 'should be stripped', color: 'red', done: true, shape: 'database',
+      align: 'center', fontSize: 32, textAlign: 'right',
+    });
+    const put = await api('PUT', `/projects/${slug}/canvas`, { nodes: [dirty], edges: [] });
+    assert.strictEqual(put.status, 200, `put: ${JSON.stringify(put.json)}`);
+    const got = (await api('GET', `/projects/${slug}/canvas`)).json;
+    const img = got.nodes[0];
+    assert.deepStrictEqual(
+      Object.keys(img).sort(),
+      ['alt', 'h', 'id', 'src', 'type', 'w', 'x', 'y'],
+      'image node carries only its own fields after normalization'
+    );
+    for (const field of ['text', 'color', 'done', 'shape', 'align', 'fontSize', 'textAlign']) {
+      assert.strictEqual(field in img, false, `${field} absent on the stored image`);
+    }
+  });
+
+  test('mirror and AI context render [text]/[image] markers and never leak the data URL or base64 payload', async () => {
+    const slug = await createTestProject('cv-miro-mirror');
+    const src = pngSrc(`mirror-payload-${slug}`);
+    const payload = src.slice(src.indexOf(',') + 1);
+    const put = await api('PUT', `/projects/${slug}/canvas`, {
+      nodes: [
+        textNode('mir-text', 'Mirror heading'),
+        imageNode('mir-img', src, { alt: 'Release diagram' }),
+        imageNode('mir-img-bare', pngSrc('bare-image'), { alt: '' }),
+        shapeNode('mir-tri', 'Watch out', 'server', { x: 400, y: 80, w: 160, h: 120 }),
+      ],
+      edges: [],
+    });
+    assert.strictEqual(put.status, 200, `put: ${JSON.stringify(put.json)}`);
+
+    const mirror = await api('GET', `/projects/${slug}/file?path=WSD_CANVAS.md`);
+    assert.strictEqual(mirror.status, 200, 'mirror written');
+    assert.match(mirror.json.content, /- \[text\] Mirror heading/);
+    assert.match(mirror.json.content, /- \[image\] Release diagram/);
+    assert.match(mirror.json.content, /- \[image\] \(image\)/, 'alt-less image renders the placeholder');
+    assert.match(mirror.json.content, /- \[shape:server\] Watch out/);
+    assert.ok(!mirror.json.content.includes('data:'), 'mirror contains no data: URL');
+    assert.ok(!mirror.json.content.includes(payload), 'mirror contains no base64 payload');
+    assert.ok(!mirror.json.content.includes(src), 'mirror contains no image src');
+
+    const ctx = await api('GET', `/chat/context?project=${slug}`);
+    assert.strictEqual(ctx.status, 200, `context: ${JSON.stringify(ctx.json)}`);
+    assert.match(ctx.json.text, /- \[text\] Mirror heading/);
+    assert.match(ctx.json.text, /- \[image\] Release diagram/);
+    assert.match(ctx.json.text, /- \[image\] \(image\)/);
+    assert.ok(!ctx.json.text.includes('data:'), 'AI context contains no data: URL');
+    assert.ok(!ctx.json.text.includes(payload), 'AI context contains no base64 payload');
+    assert.ok(!ctx.json.text.includes(src), 'AI context contains no image src');
   });
 
   test('duplicate adds at collection caps stay idempotent for nodes, edges and sections', async () => {
@@ -1091,5 +1362,344 @@ test('canvas presence: roster broadcast + cursor relay between two clients', asy
     assert.strictEqual(after.nodes.length, MAX_NODES);
     assert.strictEqual(after.edges.length, MAX_EDGES);
     assert.strictEqual(after.sections.length, MAX_SECTIONS);
+  });
+});
+
+// Offline (no Docker project needed): the lenient loader is the path a
+// hand-edited or legacy canvas.json takes, and it cannot be reached through
+// the strict PUT route. It runs under the isolated harness, whose
+// WSD_DATA_DIR is shared with the server child.
+describe('Project canvas Miro extension (offline lenient load)', () => {
+  const DATA_DIR = process.env.WSD_DATA_DIR
+    || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
+  const plantCanvas = (slug: string, nodes: unknown[]): string => {
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'canvas.json'), JSON.stringify({ version: 1, nodes, edges: [], updatedAt: null }), 'utf8');
+    return dir;
+  };
+
+  test('image caps are pinned at the backend contract values', () => {
+    assert.strictEqual(MAX_IMAGES, 6);
+    assert.strictEqual(MAX_IMAGE_BYTES, 1_048_576);
+    assert.strictEqual(MAX_IMAGE_DATA_URL, 1_400_000);
+  });
+
+  test('lenient load drops invalid and over-cap images, strips foreign fields, and normalizes a bogus shape to rect', () => {
+    const slug = uniqueId('canvas-lenient');
+    const dir = plantCanvas(slug, [
+      imageNode('ok-1', pngSrc('lenient-1'), { text: 'strip me', color: 'red', done: true, shape: 'database' }),
+      imageNode('bad-svg', `data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}`),
+      imageNode('bad-https', 'https://example.com/x.png'),
+      imageNode('bad-b64', 'data:image/png;base64,%%%'),
+      imageNode('bad-sig-png', dataUrl('png', Buffer.concat([JPEG_SIG, Buffer.from('lenient-jpeg')]))),
+      imageNode('bad-sig-jpeg', dataUrl('jpeg', Buffer.concat([PNG_SIG, Buffer.from('lenient-png')]))),
+      imageNode('bad-sig-partial', dataUrl('png', PNG_SIG.subarray(0, 7))),
+      imageNode('bad-sig-riff', dataUrl('webp', Buffer.from('RIFF0000000', 'ascii'))),
+      imageNode('bad-big', dataUrl('png', Buffer.concat([PNG_SIG, Buffer.alloc(MAX_IMAGE_BYTES + 1 - PNG_SIG.length, 0x62)]))),
+      imageNode('bad-long', `data:image/png;base64,${'A'.repeat(MAX_IMAGE_DATA_URL)}`),
+      ...Array.from({ length: 6 }, (_, i) => imageNode(`ok-${i + 2}`, pngSrc(`lenient-${i + 2}`))),
+      { id: 'shape-bogus', type: 'shape', shape: 'hexagon', text: 'legacy', x: 0, y: 0, w: 160, h: 120, color: 'blue' },
+    ]);
+    try {
+      const doc = loadCanvas(slug);
+      const images = doc.nodes.filter((n) => n.type === 'image');
+      assert.deepStrictEqual(
+        images.map((n) => n.id),
+        ['ok-1', 'ok-2', 'ok-3', 'ok-4', 'ok-5', 'ok-6'],
+        'only the first six valid images survive a lenient load'
+      );
+      const first = images[0] as any;
+      for (const field of ['text', 'color', 'done', 'shape']) {
+        assert.strictEqual(field in first, false, `${field} stripped on lenient load`);
+      }
+      const shape = doc.nodes.find((n) => n.id === 'shape-bogus') as any;
+      assert.strictEqual(shape.shape, 'rect', 'bogus shape kind normalizes to rect on lenient load');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('strict saveCanvas refuses an invalid image src and a seventh image', () => {
+    const slug = uniqueId('canvas-strict-img');
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    try {
+      assert.throws(
+        () => saveCanvas(slug, { nodes: [imageNode('x', 'https://example.com/x.png')], edges: [] }),
+        /image nodes require a valid image data URL/
+      );
+      const seven = Array.from({ length: MAX_IMAGES + 1 }, (_, i) => imageNode(`s-${i}`, pngSrc(`strict-${i}`)));
+      assert.throws(
+        () => saveCanvas(slug, { nodes: seven, edges: [] }),
+        new RegExp(`Too many canvas images \\(max ${MAX_IMAGES}\\)`)
+      );
+      assert.strictEqual(fs.existsSync(path.join(dir, 'canvas.json')), false, 'refused saves persist nothing');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('strict saveCanvas checks decoded byte signatures against the declared mime', () => {
+    const slug = uniqueId('canvas-strict-signature');
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    try {
+      for (const src of [
+        dataUrl('png', Buffer.concat([JPEG_SIG, Buffer.from('strict-jpeg')])),
+        dataUrl('jpeg', Buffer.concat([PNG_SIG, Buffer.from('strict-png')])),
+        dataUrl('png', PNG_SIG.subarray(0, 7)),
+        dataUrl('webp', Buffer.from('RIFF0000000', 'ascii')),
+        dataUrl('webp', Buffer.from('RIFF00000000JUNK', 'ascii')),
+      ]) {
+        assert.throws(
+          () => saveCanvas(slug, { nodes: [imageNode('x', src)], edges: [] }),
+          /image nodes require a valid image data URL/
+        );
+      }
+      assert.strictEqual(fs.existsSync(path.join(dir, 'canvas.json')), false, 'refused saves persist nothing');
+      assert.doesNotThrow(
+        () => saveCanvas(slug, { nodes: [imageNode('g87', gifSrc('g87', 'GIF87a'))], edges: [] }),
+        'GIF87a accepted'
+      );
+      assert.doesNotThrow(
+        () => saveCanvas(slug, { nodes: [imageNode('g89', gifSrc('g89', 'GIF89a'))], edges: [] }),
+        'GIF89a accepted'
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const SHAPE_KIND_ERROR_CONTRACT = "shape nodes require shape: 'database' | 'server' | 'cloud' | 'api' | 'queue' | 'document' | 'actor' | 'rect'";
+  const PROGRAMMER_SHAPES: CanvasShapeKind[] = ['database', 'server', 'cloud', 'api', 'queue', 'document', 'actor'];
+
+  test('strict saveCanvas accepts all seven programmer shapes and clamps shape fontSize', () => {
+    const slug = uniqueId('canvas-prog-shapes');
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    try {
+      const nodes = PROGRAMMER_SHAPES.map((kind) => shapeNode(`p-${kind}`, kind, kind,
+        kind === 'database' ? { fontSize: 99, align: 'right', textAlign: 'left' }
+          : kind === 'cloud' ? { fontSize: 5 }
+            : kind === 'actor' ? { fontSize: 24.6 }
+              : {}
+      ));
+      saveCanvas(slug, { nodes, edges: [] });
+      const saved = loadCanvas(slug);
+      assert.deepStrictEqual(saved.nodes.map((n) => (n as any).shape), PROGRAMMER_SHAPES);
+      const byId = (id: string) => saved.nodes.find((n) => n.id === id) as any;
+      assert.strictEqual(byId('p-database').fontSize, 36, 'fontSize above 36 clamps down');
+      assert.strictEqual(byId('p-database').align, 'right', 'shape align preserved');
+      assert.strictEqual('textAlign' in byId('p-database'), false, 'textAlign ignored on shapes');
+      assert.strictEqual(byId('p-cloud').fontSize, 10, 'fontSize below 10 clamps up');
+      assert.strictEqual(byId('p-actor').fontSize, 25, 'fractional fontSize rounds');
+      assert.strictEqual('fontSize' in byId('p-server'), false, 'missing fontSize stays absent');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('lenient load preserves shape fontSize while coercing an unknown shape to rect', () => {
+    const slug = uniqueId('canvas-lenient-font');
+    const dir = plantCanvas(slug, [
+      shapeNode('l-db', 'Stored', 'database', { fontSize: 24, align: 'center' }),
+      shapeNode('l-bogus', 'Legacy', 'hexagon' as unknown as CanvasShapeKind, { fontSize: 18 }),
+    ]);
+    try {
+      const doc = loadCanvas(slug);
+      const byId = (id: string) => doc.nodes.find((n) => n.id === id) as any;
+      assert.deepStrictEqual(
+        { shape: byId('l-db').shape, fontSize: byId('l-db').fontSize, align: byId('l-db').align },
+        { shape: 'database', fontSize: 24, align: 'center' }
+      );
+      assert.deepStrictEqual(
+        { shape: byId('l-bogus').shape, fontSize: byId('l-bogus').fontSize },
+        { shape: 'rect', fontSize: 18 }
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('node-patch fontSize applies to shapes while textAlign stays ignored and align still works', () => {
+    const slug = uniqueId('canvas-patch-font');
+    const dir = plantCanvas(slug, [shapeNode('s-font', 'Sized', 'database', { fontSize: 14 })]);
+    try {
+      const res = applyCanvasOps(slug, [{
+        op: 'node-patch', id: 's-font', patch: { fontSize: 99, textAlign: 'right', align: 'center' },
+      }]);
+      const applied = res.ops.find((op) => op.op === 'node-patch') as any;
+      assert.deepStrictEqual(applied.patch, { align: 'center', fontSize: 36 }, 'applied op excludes textAlign and clamps fontSize');
+      const saved = res.canvas.nodes.find((n) => n.id === 's-font') as any;
+      assert.strictEqual(saved.fontSize, 36);
+      assert.strictEqual(saved.align, 'center');
+      assert.strictEqual('textAlign' in saved, false, 'textAlign never lands on a shape');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('node-patch shape converts a shape and broadcasts the applied shape', () => {
+    const slug = uniqueId('canvas-patch-shape');
+    const dir = plantCanvas(slug, [shapeNode('s-conv', 'Keep me', 'rect')]);
+    try {
+      const res = applyCanvasOps(slug, [{ op: 'node-patch', id: 's-conv', patch: { shape: 'database' } }]);
+      assert.deepStrictEqual(res.ops, [{ op: 'node-patch', id: 's-conv', patch: { shape: 'database' } }]);
+      const saved = res.canvas.nodes.find((n) => n.id === 's-conv') as any;
+      assert.strictEqual(saved.shape, 'database');
+      assert.strictEqual(saved.text, 'Keep me');
+      assert.strictEqual((loadCanvas(slug).nodes.find((n) => n.id === 's-conv') as any).shape, 'database');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('node-patch shape rejects an unknown kind with the exact contract error', () => {
+    const slug = uniqueId('canvas-patch-shape-bad');
+    const dir = plantCanvas(slug, [shapeNode('s-bad', 'Stable', 'database')]);
+    try {
+      let message = '';
+      try {
+        applyCanvasOps(slug, [{ op: 'node-patch', id: 's-bad', patch: { shape: 'bogus-kind' } }]);
+        assert.fail('expected shape patch to throw');
+      } catch (e: any) {
+        message = e?.message ?? '';
+      }
+      assert.strictEqual(message, SHAPE_KIND_ERROR_CONTRACT);
+      assert.ok(message.startsWith('shape nodes require shape:') && message.includes("'database'"), 'contract error lists database among valid shapes');
+      assert.strictEqual((loadCanvas(slug).nodes.find((n) => n.id === 's-bad') as any).shape, 'database', 'rejected patch persists nothing');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('strict saveCanvas rejects an unknown shape kind with the existing contract message', () => {
+    const slug = uniqueId('canvas-save-shape-bad');
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    try {
+      assert.throws(
+        () => saveCanvas(slug, { nodes: [shapeNode('bad-save', 'Nope', 'hexagon' as unknown as CanvasShapeKind)], edges: [] }),
+        (err: unknown) => (err as Error).message === SHAPE_KIND_ERROR_CONTRACT
+      );
+      assert.strictEqual(fs.existsSync(path.join(dir, 'canvas.json')), false, 'rejected save leaves no canvas file behind');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('node-patch shape on a non-shape node is silently ignored', () => {
+    const slug = uniqueId('canvas-patch-nonshape');
+    const dir = plantCanvas(slug, [node('n-1', 'Note')]);
+    try {
+      const res = applyCanvasOps(slug, [{ op: 'node-patch', id: 'n-1', patch: { shape: 'database' } }]);
+      assert.deepStrictEqual(res.ops, [], 'no node-patch op is broadcast for an ignored shape field');
+      assert.strictEqual('shape' in res.canvas.nodes[0], false, 'note stays a note');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('strict save rejects classic shapes (ellipse/diamond/triangle) with contract error; rect round-trips', () => {
+    for (const kind of ['ellipse', 'diamond', 'triangle'] as const) {
+      const slug = uniqueId(`canvas-strict-${kind}`);
+      const dir = path.join(DATA_DIR, 'projects', slug);
+      try {
+        assert.throws(
+          () => saveCanvas(slug, { nodes: [shapeNode(`bad-${kind}`, 'Nope', kind as unknown as CanvasShapeKind)], edges: [] }),
+          (err: unknown) => (err as Error).message === SHAPE_KIND_ERROR_CONTRACT,
+          `strict save must reject ${kind}`
+        );
+        assert.strictEqual(fs.existsSync(path.join(dir, 'canvas.json')), false, `rejected ${kind} leaves no file`);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const slug = uniqueId('canvas-strict-rect');
+    const dir = path.join(DATA_DIR, 'projects', slug);
+    try {
+      const saved = saveCanvas(slug, { nodes: [shapeNode('r-1', 'Box', 'rect', { align: 'left', fontSize: 14 })], edges: [] });
+      assert.strictEqual((saved.nodes[0] as any).shape, 'rect');
+      assert.strictEqual((saved.nodes[0] as any).align, 'left');
+      assert.strictEqual((saved.nodes[0] as any).fontSize, 14);
+      const loaded = loadCanvas(slug);
+      assert.strictEqual((loaded.nodes[0] as any).shape, 'rect');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('lenient load coerces ellipse to rect preserving align/fontSize/color/text', () => {
+    const slug = uniqueId('canvas-lenient-ellipse');
+    const dir = plantCanvas(slug, [
+      shapeNode('leg-ell', 'Legacy ellipse', 'ellipse' as unknown as CanvasShapeKind, {
+        align: 'right', fontSize: 22, color: 'green', x: 10, y: 20, w: 180, h: 90,
+      }),
+    ]);
+    try {
+      const doc = loadCanvas(slug);
+      const n = doc.nodes.find((x) => x.id === 'leg-ell') as any;
+      assert.deepStrictEqual(
+        { shape: n.shape, align: n.align, fontSize: n.fontSize, color: n.color, text: n.text, x: n.x, y: n.y },
+        { shape: 'rect', align: 'right', fontSize: 22, color: 'green', text: 'Legacy ellipse', x: 10, y: 20 }
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('edge labelSize: save clamps 99->36, junk omitted, patch apply+broadcast, null clears, undefined no-op', () => {
+    const slug = uniqueId('canvas-edge-labelsize');
+    const dir = plantCanvas(slug, [node('a', 'A'), node('b', 'B')]);
+    try {
+      // save clamp 99 -> 36; junk omitted
+      const saved = saveCanvas(slug, {
+        nodes: [node('a', 'A'), node('b', 'B')],
+        edges: [
+          { id: 'e-big', from: 'a', to: 'b', label: 'hi', labelSize: 99 },
+          { id: 'e-junk', from: 'b', to: 'a', label: 'yo', labelSize: 'big' },
+        ],
+      });
+      const eBig = saved.edges.find((e) => e.id === 'e-big') as any;
+      const eJunk = saved.edges.find((e) => e.id === 'e-junk') as any;
+      assert.strictEqual(eBig.labelSize, 36, 'labelSize 99 clamps to 36');
+      assert.strictEqual('labelSize' in eJunk, false, 'junk labelSize omitted');
+
+      // patch apply + broadcast
+      const patched = applyCanvasOps(slug, [{ op: 'edge-patch', id: 'e-big', labelSize: 20 }]);
+      assert.deepStrictEqual(patched.ops, [{ op: 'edge-patch', id: 'e-big', labelSize: 20 }], 'applied op broadcasts labelSize');
+      assert.strictEqual((patched.canvas.edges.find((e) => e.id === 'e-big') as any).labelSize, 20);
+
+      // null clears + broadcasts null
+      const cleared = applyCanvasOps(slug, [{ op: 'edge-patch', id: 'e-big', labelSize: null }]);
+      assert.deepStrictEqual(cleared.ops, [{ op: 'edge-patch', id: 'e-big', labelSize: null }], 'clear broadcasts null');
+      assert.strictEqual('labelSize' in (cleared.canvas.edges.find((e) => e.id === 'e-big') as any), false, 'labelSize cleared');
+
+      // undefined (omitted) no-op: patch with no meaningful field yields no applied op
+      const noop = applyCanvasOps(slug, [{ op: 'edge-patch', id: 'e-big', label: 'kept' }]);
+      assert.deepStrictEqual(noop.ops, [{ op: 'edge-patch', id: 'e-big', label: 'kept' }]);
+      const before = structuredClone(noop.canvas.edges.find((e) => e.id === 'e-big'));
+      // send an edge-patch that carries only an unknown/omitted labelSize (undefined) by omitting it
+      const noop2 = applyCanvasOps(slug, [{ op: 'edge-patch', id: 'e-big' } as any]);
+      assert.deepStrictEqual(noop2.ops, [], 'edge-patch with no label/labelSize is a no-op');
+      assert.deepStrictEqual(noop2.canvas.edges.find((e) => e.id === 'e-big'), before);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('frame fontSize clamps+patch applies; textAlign patch on frame still ignored', () => {
+    const slug = uniqueId('canvas-frame-font');
+    const dir = plantCanvas(slug, [frameNode('f-1', 'Frame', { fontSize: 99 })]);
+    try {
+      const loaded = loadCanvas(slug);
+      assert.strictEqual((loaded.nodes[0] as any).fontSize, 36, 'frame fontSize clamped on load/save normalization');
+
+      const patched = applyCanvasOps(slug, [{ op: 'node-patch', id: 'f-1', patch: { fontSize: 24, textAlign: 'right' } }]);
+      const applied = patched.ops.find((op) => op.op === 'node-patch') as any;
+      assert.deepStrictEqual(applied.patch, { fontSize: 24 }, 'textAlign not applied to frame; fontSize applied');
+      const saved = patched.canvas.nodes.find((n) => n.id === 'f-1') as any;
+      assert.strictEqual(saved.fontSize, 24);
+      assert.strictEqual('textAlign' in saved, false, 'frame has no textAlign');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
