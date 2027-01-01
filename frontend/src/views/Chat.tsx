@@ -49,9 +49,12 @@ import {
   MessageSquareReply,
   BookOpen,
   UploadCloud,
+  Lightbulb,
+  ThumbsUp,
 } from 'lucide-preact';
 import {
   listChatChannels,
+  listProjects,
   createChatChannel,
   openDirectChat,
   deleteChatChannel,
@@ -76,6 +79,7 @@ import {
   type TeamChatMessage,
   type ChatAttachment,
   type GlobalChatSearchResult,
+  type Project,
 } from '../api';
 import { Avatar } from '../components/Avatar';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -85,6 +89,7 @@ import { useTeamChatSocket, type ChatSocketEvent } from '../useTeamChatSocket';
 import { renderTeamMarkdown } from '../lib/markdown';
 import { attachmentGroup, attachmentIcon, previewability } from '../lib/attachment-types';
 import { daySeparatorKey, formatDayLabel, shouldGroup } from '../lib/chat-format';
+import { buildIdeaText, ideaReplies, parseIdeaText } from '../lib/chat-ideas';
 import { useDocumentVisible } from '../lib/visibility';
 import '../tchat.css';
 
@@ -171,6 +176,10 @@ function msgPreview(
   attachmentLabel: string,
 ): string {
   const text = (m.text || '').replace(/\s+/g, ' ').trim();
+  if (m.text) {
+    const idea = parseIdeaText(m.text);
+    if (idea) return `💡 ${idea.title}`;
+  }
   if (text) return text;
   const attachments = m.attachments;
   // No attachments and no text means the channel has no history yet — return ''
@@ -208,6 +217,41 @@ function channelGlyph(c: ChatChannel): ComponentChildren {
   if (c.kind === 'project') return <FolderOpen width={18} height={18} />;
   if (c.kind === 'channel') return <Hash width={18} height={18} />;
   return <UserIcon width={18} height={18} />;
+}
+
+function projectInitials(name: string, slug: string): string {
+  const source = (name || slug || 'project').trim();
+  const words = source.split(/[\s_-]+/).filter(Boolean);
+  if (words.length > 1) return words.slice(0, 2).map((word) => word[0]).join('').toUpperCase();
+  return source.slice(0, 2).toUpperCase();
+}
+
+function projectLogoColor(slug: string): string {
+  let hash = 0;
+  for (const char of slug) hash = ((hash << 5) - hash + char.charCodeAt(0)) | 0;
+  const hue = Math.abs(hash) % 360;
+  return `hsl(${hue} 58% 42%)`;
+}
+
+function ProjectChannelLogo({ project, slug, size = 40 }: { project?: Project; slug: string; size?: number }) {
+  const name = project?.name || slug;
+  const logoUrl = project?.logoUrl;
+  return (
+    <span
+      class="tchat-project-logo"
+      style={{
+        width: `${size}px`,
+        height: `${size}px`,
+        '--tchat-project-logo-bg': projectLogoColor(slug),
+      } as any}
+      title={name}
+      aria-label={name}
+    >
+      {logoUrl
+        ? <img src={logoUrl} alt="" onError={(e: Event) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+        : <span aria-hidden="true">{projectInitials(name, slug)}</span>}
+    </span>
+  );
 }
 
 function reducedMotion(): boolean {
@@ -432,6 +476,7 @@ function MessageContextMenu(props: {
 }) {
   const { t2 } = useI18n();
   const { message, mine, canDeleteMsg, canWrite, anchorRect, onAction, onClose } = props;
+  const isIdea = parseIdeaText(message.text) !== null;
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
 
@@ -483,7 +528,7 @@ function MessageContextMenu(props: {
     { key: 'react', label: t2('تفاعل', 'React'), icon: <SmilePlus width={15} height={15} />, show: canWrite },
     { key: 'pin', label: message.pinned ? t2('إلغاء التثبيت', 'Unpin') : t2('تثبيت', 'Pin'), icon: <Pin width={15} height={15} />, show: canWrite },
     { key: 'copy', label: t2('نسخ النص', 'Copy text'), icon: <Copy width={15} height={15} />, show: !!message.text },
-    { key: 'edit', label: t2('تحرير', 'Edit'), icon: <Pencil width={15} height={15} />, show: mine },
+    { key: 'edit', label: t2('تحرير', 'Edit'), icon: <Pencil width={15} height={15} />, show: mine && !isIdea },
     { key: 'delete', label: t2('حذف', 'Delete'), icon: <Trash2 width={15} height={15} />, danger: true, show: canDeleteMsg },
   ];
   const visible = items.filter((it) => it.show);
@@ -752,6 +797,11 @@ export function Chat() {
   const [deletedNotice, setDeletedNotice] = useState('');
   const [lightbox, setLightbox] = useState<{ images: { id: string; name: string }[]; index: number } | null>(null);
   const [emojiPickerFor, setEmojiPickerFor] = useState<string | null>(null);
+  const [projectBySlug, setProjectBySlug] = useState<Map<string, Project>>(new Map());
+  const [ideaComposerOpen, setIdeaComposerOpen] = useState(false);
+  const [ideaTitle, setIdeaTitle] = useState('');
+  const [ideaDetails, setIdeaDetails] = useState('');
+  const [ideaThreadId, setIdeaThreadId] = useState<string | null>(null);
 
   // ── WhatsApp-style interactions ──
   // Unified message action menu (contextmenu / long-press / ⋮ button all feed it)
@@ -783,7 +833,7 @@ export function Chat() {
   const railRestoreRef = useRef<HTMLElement | null>(null);
   const burgerRef = useRef<HTMLButtonElement | null>(null);
   const modalsOpenRef = useRef(false);
-  modalsOpenRef.current = createOpen || directOpen || guideOpen;
+  modalsOpenRef.current = createOpen || directOpen || guideOpen || ideaComposerOpen;
   const messagesRef = useRef<TeamChatMessage[]>([]);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const unreadLocal = useRef<Map<string, Set<string>>>(new Map());
@@ -826,6 +876,8 @@ export function Chat() {
     setEmojiPickerFor(null);
     setCtxMenu(null);
     setEmojiPanelOpen(false);
+    setIdeaThreadId(null);
+    setIdeaComposerOpen(false);
     setMissedCount(0);
     setNewDividerId(null);
     if (isPhone) setRailOpen(false);
@@ -1203,10 +1255,15 @@ export function Chat() {
     let cancelled = false;
     const load = async () => {
       try {
-        const [{ channels: chans }, users] = await Promise.all([listChatChannels(), listUsers()]);
+        const [{ channels: chans }, users, projectResult] = await Promise.all([
+          listChatChannels(),
+          listUsers(),
+          listProjects().catch(() => ({ projects: [] as Project[] })),
+        ]);
         if (cancelled) return;
         setChannels(chans);
         setAllUsers(users);
+        setProjectBySlug(new Map(projectResult.projects.map((project) => [project.slug, project])));
         const preferred = localStorage.getItem('wsd.chat.active') || (chans[0]?.id ?? null);
         if (preferred && chans.some((c) => c.id === preferred)) setActiveId(preferred);
         else if (chans[0]) setActiveId(chans[0].id);
@@ -1740,6 +1797,38 @@ export function Chat() {
     settingsOpenByKeyRef.current = false;
     firstOptionRef.current?.focus();
   }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!ideaThreadId) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIdeaThreadId(null);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [ideaThreadId]);
+
+  const createIdea = async () => {
+    const channelId = activeId;
+    const title = ideaTitle.trim();
+    if (!channelId || !title || sending) return;
+    setSending(true);
+    setError('');
+    try {
+      const { message } = await sendChatMessage(channelId, {
+        text: buildIdeaText(title, ideaDetails),
+      });
+      appendActiveMessage(channelId, message);
+      setIdeaTitle('');
+      setIdeaDetails('');
+      setIdeaComposerOpen(false);
+      setIdeaThreadId(message.id);
+      focusComposer();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create idea');
+    } finally {
+      setSending(false);
+    }
+  };
 
   const doSend = async () => {
     const channelId = activeId;
@@ -2332,7 +2421,8 @@ export function Chat() {
       void togglePin(msg);
     } else if (action === 'copy' && msg.text) {
       try {
-        await navigator.clipboard.writeText(msg.text);
+        const idea = parseIdeaText(msg.text);
+        await navigator.clipboard.writeText(idea ? `${idea.title}${idea.details ? `\n\n${idea.details}` : ''}` : msg.text);
         setDeletedNotice(t2('تم نسخ النص', 'Text copied'));
         setTimeout(() => setDeletedNotice(''), 2000);
       } catch { /* clipboard unavailable */ }
@@ -2372,6 +2462,7 @@ export function Chat() {
       const author = active?.members.find((x) => x.userId === m.userId);
       const isEditing = editingMsgId === m.id;
       const bodyHtml = m.text ? renderMsgHtml(m) : '';
+      const idea = parseIdeaText(m.text);
 
       return (
         <Fragment key={m.id}>
@@ -2460,11 +2551,50 @@ export function Chat() {
                 </div>
               </div>
             ) : (
-              m.text && (
-                <div
-                  class="tchat-msg-text md"
-                  dangerouslySetInnerHTML={{ __html: bodyHtml }}
-                />
+              idea ? (
+                <div class="tchat-idea-card" role="article" aria-label={t2(`فكرة: ${idea.title}`, `Idea: ${idea.title}`)}>
+                  <div class="tchat-idea-card-head">
+                    <span class="tchat-idea-label"><Lightbulb width={13} height={13} /> {t2('فكرة', 'Idea')}</span>
+                    <span class="tchat-idea-votes">
+                      <ThumbsUp width={12} height={12} />
+                      {(m.reactions?.['👍'] || []).length}
+                    </span>
+                  </div>
+                  <strong class="tchat-idea-title">{idea.title}</strong>
+                  {idea.details && <div class="tchat-idea-details">{idea.details}</div>}
+                  <div class="tchat-idea-actions">
+                    <button
+                      type="button"
+                      class={`tchat-idea-vote${(m.reactions?.['👍'] || []).includes(meId) ? ' active' : ''}`}
+                      aria-pressed={(m.reactions?.['👍'] || []).includes(meId)}
+                      onClick={(e: MouseEvent) => { e.stopPropagation(); void doToggleReaction(m.id, '👍'); }}
+                      disabled={!userCanWrite()}
+                    >
+                      <ThumbsUp width={14} height={14} />
+                      {(m.reactions?.['👍'] || []).includes(meId)
+                        ? t2('تم التصويت', 'Voted')
+                        : t2('صوّت', 'Vote')}
+                    </button>
+                    <button
+                      type="button"
+                      class="tchat-idea-thread"
+                      onClick={(e: MouseEvent) => { e.stopPropagation(); setIdeaThreadId(m.id); }}
+                    >
+                      <MessageSquareReply width={14} height={14} />
+                      {t2('مناقشة', 'Discuss')}
+                      {ideaReplies(messages, m.id).length > 0 && (
+                        <span>{ideaReplies(messages, m.id).length}</span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                m.text && (
+                  <div
+                    class="tchat-msg-text md"
+                    dangerouslySetInnerHTML={{ __html: bodyHtml }}
+                  />
+                )
               )
             )}
             {m.attachments && m.attachments.length > 0 && (
@@ -2757,7 +2887,9 @@ export function Chat() {
                   <span class={`tchat-channel-avatar${onlineNow ? ' online' : ''}`}>
                     {other
                       ? <Avatar name={other.displayName || other.username} avatar={avatarUrl(other.userId, other.avatarExt)} size={40} decorative={true} />
-                      : <span class="tchat-channel-avatar-glyph">{channelGlyph(c)}</span>}
+                      : c.kind === 'project'
+                        ? <ProjectChannelLogo project={projectBySlug.get(c.projectSlug || '')} slug={c.projectSlug || ''} size={40} />
+                        : <span class="tchat-channel-avatar-glyph">{channelGlyph(c)}</span>}
                     <span class="tchat-online-dot" aria-hidden="true" />
                   </span>
                   <span class="tchat-channel-meta">
@@ -2846,7 +2978,9 @@ export function Chat() {
                     </span>
                   );
                 })() : (
-                  <span class="tchat-channel-icon">{channelGlyph(active)}</span>
+                  active.kind === 'project'
+                    ? <ProjectChannelLogo project={projectBySlug.get(active.projectSlug || '')} slug={active.projectSlug || ''} size={36} />
+                    : <span class="tchat-channel-icon">{channelGlyph(active)}</span>
                 )}
                 <div style="min-width:0">
                   <div class="tchat-head-title">{channelLabel(active, { id: meId })}</div>
@@ -3091,6 +3225,72 @@ export function Chat() {
                  </div>
                )}
             </div>
+            {ideaThreadId && (() => {
+              const ideaMessage = messages.find((message) => message.id === ideaThreadId);
+              const idea = ideaMessage ? parseIdeaText(ideaMessage.text) : null;
+              if (!ideaMessage || !idea) return null;
+              const replies = ideaReplies(messages, ideaMessage.id);
+              return (
+                <aside class="tchat-idea-drawer" role="dialog" aria-modal="false" aria-label={t2('مناقشة الفكرة', 'Idea discussion')}>
+                  <div class="tchat-idea-drawer-head">
+                    <div>
+                      <span class="tchat-idea-label"><Lightbulb width={13} height={13} /> {t2('فكرة', 'Idea')}</span>
+                      <strong>{idea.title}</strong>
+                    </div>
+                    <button class="tchat-x" type="button" onClick={() => setIdeaThreadId(null)} aria-label={t2('إغلاق نقاش الفكرة', 'Close idea discussion')}>
+                      <X width={15} height={15} />
+                    </button>
+                  </div>
+                  {idea.details && <p class="tchat-idea-drawer-summary">{idea.details}</p>}
+                  <div class="tchat-idea-drawer-actions">
+                    <button
+                      type="button"
+                      class={`tchat-idea-vote${(ideaMessage.reactions?.['👍'] || []).includes(meId) ? ' active' : ''}`}
+                      aria-pressed={(ideaMessage.reactions?.['👍'] || []).includes(meId)}
+                      onClick={() => void doToggleReaction(ideaMessage.id, '👍')}
+                      disabled={!userCanWrite()}
+                    >
+                      <ThumbsUp width={14} height={14} />
+                      {(ideaMessage.reactions?.['👍'] || []).length}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-primary sm"
+                      disabled={!userCanWrite()}
+                      onClick={() => {
+                        setComposer((current) => ({ ...current, replyTo: ideaMessage }));
+                        setIdeaThreadId(null);
+                        requestAnimationFrame(() => taRef.current?.focus());
+                      }}
+                    >
+                      <MessageSquareReply width={14} height={14} />
+                      {t2('أضف رأياً', 'Add a reply')}
+                    </button>
+                  </div>
+                  <div class="tchat-idea-replies" aria-label={t2('ردود نقاش الفكرة', 'Idea discussion replies')}>
+                    {replies.length === 0 ? (
+                      <div class="tchat-idea-empty">{t2('لا ردود بعد. كن أول من يناقش الفكرة.', 'No replies yet. Start the discussion.')}</div>
+                    ) : replies.map((reply) => (
+                      <button
+                        type="button"
+                        key={reply.id}
+                        class="tchat-idea-reply"
+                        onClick={() => jumpToMessage(reply.id)}
+                      >
+                        <Avatar name={reply.username} avatar={avatarUrl(reply.userId, active?.members.find((member) => member.userId === reply.userId)?.avatarExt)} size={28} decorative={true} />
+                        <span>
+                          <span class="tchat-idea-reply-head">
+                            <strong>{reply.username}</strong>
+                            <time>{fmtTime(reply.createdAt)}</time>
+                          </span>
+                          <span class="tchat-idea-reply-text">{(reply.text || '').replace(/\s+/g, ' ').trim() || '📎'}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </aside>
+              );
+            })()}
             {/* Stay mounted: unmounting mid-focus drops focus to <body>. visibility
               removes it from the tab order + a11y tree, disabled blocks clicks. */}
             <button
@@ -3161,8 +3361,57 @@ export function Chat() {
                      </button>
                    </div>
                  ))}
+                 {ideaComposerOpen && (
+                   <div class="tchat-idea-composer" role="dialog" aria-label={t2('إنشاء فكرة', 'Create idea')}>
+                     <div class="tchat-idea-composer-head">
+                       <span><Lightbulb width={15} height={15} /> {t2('فكرة جديدة', 'New idea')}</span>
+                       <button
+                         type="button"
+                         class="tchat-x"
+                         onClick={() => setIdeaComposerOpen(false)}
+                         aria-label={t2('إغلاق محرر الفكرة', 'Close idea editor')}
+                       >
+                         <X width={13} height={13} />
+                       </button>
+                     </div>
+                     <input
+                       class="tchat-idea-title-input"
+                       value={ideaTitle}
+                       maxLength={120}
+                       placeholder={t2('عنوان الفكرة', 'Idea title')}
+                       aria-label={t2('عنوان الفكرة', 'Idea title')}
+                       onInput={(e: Event) => setIdeaTitle((e.target as HTMLInputElement).value)}
+                     />
+                     <textarea
+                       class="tchat-idea-details-input"
+                       value={ideaDetails}
+                       maxLength={1800}
+                       rows={3}
+                       placeholder={t2('اشرح الفكرة، البدائل، والأثر المتوقع…', 'Explain the idea, alternatives, and expected impact…')}
+                       aria-label={t2('تفاصيل الفكرة', 'Idea details')}
+                       onInput={(e: Event) => setIdeaDetails((e.target as HTMLTextAreaElement).value)}
+                     />
+                     <div class="tchat-idea-composer-actions">
+                       <span>{ideaDetails.length}/1800</span>
+                       <button class="btn-primary sm" type="button" disabled={!ideaTitle.trim() || sending} onClick={() => void createIdea()}>
+                         {sending ? <Loader2 width={13} height={13} class="icon spin" /> : <Lightbulb width={13} height={13} />}
+                         {t2('نشر الفكرة', 'Publish idea')}
+                       </button>
+                     </div>
+                   </div>
+                 )}
                  <div class="tchat-composer-row">
                    <div class="tchat-composer-pill">
+                     <button
+                       type="button"
+                       class="tchat-pill-btn"
+                       title={t2('مشاركة فكرة', 'Share idea')}
+                       aria-label={t2('مشاركة فكرة', 'Share idea')}
+                       aria-expanded={ideaComposerOpen}
+                       onClick={() => setIdeaComposerOpen((open) => !open)}
+                     >
+                       <Lightbulb width={18} height={18} />
+                     </button>
                      <button
                        class="tchat-pill-btn"
                        title={t2('إيموجي', 'Emoji')}

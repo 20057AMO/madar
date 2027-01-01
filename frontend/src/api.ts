@@ -85,6 +85,8 @@ export interface Project {
   name: string;
   slug: string;
   description?: string;
+  /** Optional project identity image. Runtime Docker `image` is intentionally not used. */
+  logoUrl?: string;
   status: 'running' | 'stopped' | 'created' | 'missing';
   containerId?: string;
   hostPorts?: Record<string, string>;
