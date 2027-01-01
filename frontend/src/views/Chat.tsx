@@ -2552,7 +2552,7 @@ export function Chat() {
               </div>
             ) : (
               idea ? (
-                <div class="tchat-idea-card" role="article" aria-label={t2(`فكرة: ${idea.title}`, `Idea: ${idea.title}`)}>
+                <div class="tchat-idea-card" dir="auto" lang={ar ? 'ar' : 'en'} role="article" aria-label={t2(`فكرة: ${idea.title}`, `Idea: ${idea.title}`)}>
                   <div class="tchat-idea-card-head">
                     <span class="tchat-idea-label"><Lightbulb width={13} height={13} /> {t2('فكرة', 'Idea')}</span>
                     <span class="tchat-idea-votes">
@@ -2560,8 +2560,8 @@ export function Chat() {
                       {(m.reactions?.['👍'] || []).length}
                     </span>
                   </div>
-                  <strong class="tchat-idea-title">{idea.title}</strong>
-                  {idea.details && <div class="tchat-idea-details">{idea.details}</div>}
+                  <strong class="tchat-idea-title" dir="auto" lang={ar ? 'ar' : 'en'}>{idea.title}</strong>
+                  {idea.details && <div class="tchat-idea-details" dir="auto" lang={ar ? 'ar' : 'en'}>{idea.details}</div>}
                   <div class="tchat-idea-actions">
                     <button
                       type="button"
@@ -3231,17 +3231,17 @@ export function Chat() {
               if (!ideaMessage || !idea) return null;
               const replies = ideaReplies(messages, ideaMessage.id);
               return (
-                <aside class="tchat-idea-drawer" role="dialog" aria-modal="false" aria-label={t2('مناقشة الفكرة', 'Idea discussion')}>
+                <aside class="tchat-idea-drawer" dir={ar ? 'rtl' : 'ltr'} lang={ar ? 'ar' : 'en'} role="dialog" aria-modal="false" aria-label={t2('مناقشة الفكرة', 'Idea discussion')}>
                   <div class="tchat-idea-drawer-head">
                     <div>
                       <span class="tchat-idea-label"><Lightbulb width={13} height={13} /> {t2('فكرة', 'Idea')}</span>
-                      <strong>{idea.title}</strong>
+                      <strong dir="auto" lang={ar ? 'ar' : 'en'}>{idea.title}</strong>
                     </div>
                     <button class="tchat-x" type="button" onClick={() => setIdeaThreadId(null)} aria-label={t2('إغلاق نقاش الفكرة', 'Close idea discussion')}>
                       <X width={15} height={15} />
                     </button>
                   </div>
-                  {idea.details && <p class="tchat-idea-drawer-summary">{idea.details}</p>}
+                  {idea.details && <p class="tchat-idea-drawer-summary" dir="auto" lang={ar ? 'ar' : 'en'}>{idea.details}</p>}
                   <div class="tchat-idea-drawer-actions">
                     <button
                       type="button"
@@ -3283,7 +3283,7 @@ export function Chat() {
                             <strong>{reply.username}</strong>
                             <time>{fmtTime(reply.createdAt)}</time>
                           </span>
-                          <span class="tchat-idea-reply-text">{(reply.text || '').replace(/\s+/g, ' ').trim() || '📎'}</span>
+                          <span class="tchat-idea-reply-text" dir="auto" lang={ar ? 'ar' : 'en'}>{(reply.text || '').replace(/\s+/g, ' ').trim() || '📎'}</span>
                         </span>
                       </button>
                     ))}
@@ -3362,7 +3362,7 @@ export function Chat() {
                    </div>
                  ))}
                  {ideaComposerOpen && (
-                   <div class="tchat-idea-composer" role="dialog" aria-label={t2('إنشاء فكرة', 'Create idea')}>
+                   <div class="tchat-idea-composer" dir={ar ? 'rtl' : 'ltr'} lang={ar ? 'ar' : 'en'} role="dialog" aria-label={t2('إنشاء فكرة', 'Create idea')}>
                      <div class="tchat-idea-composer-head">
                        <span><Lightbulb width={15} height={15} /> {t2('فكرة جديدة', 'New idea')}</span>
                        <button
@@ -3378,21 +3378,39 @@ export function Chat() {
                        class="tchat-idea-title-input"
                        value={ideaTitle}
                        maxLength={120}
+                       dir="auto"
+                       lang={ar ? 'ar' : 'en'}
                        placeholder={t2('عنوان الفكرة', 'Idea title')}
                        aria-label={t2('عنوان الفكرة', 'Idea title')}
                        onInput={(e: Event) => setIdeaTitle((e.target as HTMLInputElement).value)}
+                       onKeyDown={(e: KeyboardEvent) => {
+                         if (e.isComposing) return;
+                         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                           e.preventDefault();
+                           if (ideaTitle.trim()) void createIdea();
+                         }
+                       }}
                      />
                      <textarea
                        class="tchat-idea-details-input"
                        value={ideaDetails}
                        maxLength={1800}
                        rows={3}
+                       dir="auto"
+                       lang={ar ? 'ar' : 'en'}
                        placeholder={t2('اشرح الفكرة، البدائل، والأثر المتوقع…', 'Explain the idea, alternatives, and expected impact…')}
                        aria-label={t2('تفاصيل الفكرة', 'Idea details')}
                        onInput={(e: Event) => setIdeaDetails((e.target as HTMLTextAreaElement).value)}
+                       onKeyDown={(e: KeyboardEvent) => {
+                         if (e.isComposing) return;
+                         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                           e.preventDefault();
+                           if (ideaTitle.trim()) void createIdea();
+                         }
+                       }}
                      />
                      <div class="tchat-idea-composer-actions">
-                       <span>{ideaDetails.length}/1800</span>
+                       <span>{t2('Ctrl+Enter للنشر', 'Ctrl+Enter to publish')} · {ideaDetails.length}/1800</span>
                        <button class="btn-primary sm" type="button" disabled={!ideaTitle.trim() || sending} onClick={() => void createIdea()}>
                          {sending ? <Loader2 width={13} height={13} class="icon spin" /> : <Lightbulb width={13} height={13} />}
                          {t2('نشر الفكرة', 'Publish idea')}
@@ -3490,6 +3508,7 @@ export function Chat() {
                            setMentionDraft(findMentionDraft(el.value, el.selectionStart));
                          }}
                          onKeyDown={(e: KeyboardEvent) => {
+                           if (e.isComposing) return;
                            if (mentionOpen && e.key === 'ArrowDown') {
                              e.preventDefault();
                              setMentionActiveIndex((index) => (index + 1) % mentionSuggestions.length);

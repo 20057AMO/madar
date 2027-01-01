@@ -1491,6 +1491,8 @@ mark.tchat-search-hit {
   color: var(--text);
   font: inherit;
   outline: none;
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 .tchat-idea-title-input { min-height: 38px; padding: 8px 10px; font-weight: 650; }
 .tchat-idea-details-input { resize: vertical; min-height: 72px; max-height: 180px; padding: 9px 10px; line-height: 1.5; }
@@ -1536,7 +1538,12 @@ mark.tchat-search-hit {
   letter-spacing: 0.04em;
 }
 .tchat-idea-votes { color: var(--text-2); direction: ltr; }
-.tchat-idea-title { font-size: 0.88rem; line-height: 1.35; }
+.tchat-idea-title {
+  font-size: 0.88rem;
+  line-height: 1.35;
+  text-align: start;
+  unicode-bidi: plaintext;
+}
 .tchat-idea-details {
   max-height: 240px;
   overflow: auto;
@@ -1545,6 +1552,8 @@ mark.tchat-search-hit {
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 .tchat-idea-actions { flex-wrap: wrap; }
 .tchat-idea-vote,
@@ -1620,6 +1629,8 @@ mark.tchat-search-hit {
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 .tchat-idea-drawer-actions {
   padding: 8px 12px;
@@ -1667,6 +1678,8 @@ mark.tchat-search-hit {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 
 .tchat-composer-reply {
