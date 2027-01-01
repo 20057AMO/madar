@@ -4,8 +4,34 @@
  * marked → HTML, then whitelist-sanitized so model output can never inject markup.
  */
 import { marked } from 'marked';
-import { codeLanguageBadge, codeLanguageInfo, normalizeCodeLanguage } from './chat-code-block';
+import { codeLanguageInfo, normalizeCodeLanguage } from './chat-code-block';
 import hljs from 'highlight.js/lib/core';
+import {
+  siJavascript,
+  siTypescript,
+  siPython,
+  siHtml5,
+  siCss,
+  siJson,
+  siGnubash,
+  siOpenjdk,
+  siC,
+  siCplusplus,
+  siSharp,
+  siGo,
+  siRust,
+  siPhp,
+  siRuby,
+  siMysql,
+  siYaml,
+  siXml,
+  siMarkdown,
+  siDocker,
+  siGraphql,
+  siKotlin,
+  siSwift,
+  siGit,
+} from 'simple-icons';
 import javascript from 'highlight.js/lib/languages/javascript';
 import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
@@ -176,6 +202,33 @@ export function applyMentions(html: string): string {
   return tmp.innerHTML;
 }
 
+const LANGUAGE_LOGOS: Record<string, { path: string }> = {
+  javascript: siJavascript,
+  typescript: siTypescript,
+  python: siPython,
+  html: siHtml5,
+  css: siCss,
+  json: siJson,
+  bash: siGnubash,
+  java: siOpenjdk,
+  c: siC,
+  cpp: siCplusplus,
+  csharp: siSharp,
+  go: siGo,
+  rust: siRust,
+  php: siPhp,
+  ruby: siRuby,
+  sql: siMysql,
+  yaml: siYaml,
+  xml: siXml,
+  markdown: siMarkdown,
+  dockerfile: siDocker,
+  graphql: siGraphql,
+  kotlin: siKotlin,
+  swift: siSwift,
+  diff: siGit,
+};
+
 function enhanceTeamCodeBlocks(html: string): string {
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
@@ -189,7 +242,6 @@ function enhanceTeamCodeBlocks(html: string): string {
     const languageClass = Array.from(code?.classList || []).find((name) => name.startsWith('language-'));
     const language = normalizeCodeLanguage(languageClass?.slice('language-'.length));
     const info = codeLanguageInfo(language);
-    const badge = codeLanguageBadge(language);
     const lineCount = (code?.textContent || '').replace(/\n$/, '').split('\n').length;
     const blockId = `tchat-code-block-${index}`;
     pre.id = blockId;
@@ -204,16 +256,28 @@ function enhanceTeamCodeBlocks(html: string): string {
     const meta = document.createElement('span');
     meta.className = 'tchat-code-meta';
 
-    const badgeElement = document.createElement('span');
-    badgeElement.className = `tchat-code-badge tchat-code-badge-${language}`;
-    badgeElement.textContent = badge;
-    badgeElement.setAttribute('aria-hidden', 'true');
+    const logoElement = document.createElement('span');
+    logoElement.className = `tchat-code-logo tchat-code-logo-${language}`;
+    logoElement.setAttribute('aria-hidden', 'true');
+    const logo = LANGUAGE_LOGOS[language];
+    if (logo) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('width', '18');
+      svg.setAttribute('height', '18');
+      svg.setAttribute('focusable', 'false');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', logo.path);
+      path.setAttribute('fill', '#fff');
+      svg.append(path);
+      logoElement.append(svg);
+    }
 
     const label = document.createElement('span');
     label.className = 'tchat-code-language-label';
     label.textContent = info.label;
 
-    meta.append(badgeElement, label);
+    meta.append(logoElement, label);
 
     const actions = document.createElement('div');
     actions.className = 'tchat-code-actions';

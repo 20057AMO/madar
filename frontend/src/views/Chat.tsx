@@ -96,7 +96,7 @@ import {
   saveChatIdeaStatus,
   type ChatIdeaStatus,
 } from '../lib/chat-idea-state';
-import { buildCodeFence, CODE_LANGUAGES, normalizeCodeLanguage } from '../lib/chat-code-block';
+import { buildCodeFence, CODE_LANGUAGES, detectCodeLanguage, codeLanguageInfo, normalizeCodeLanguage } from '../lib/chat-code-block';
 import { useDocumentVisible } from '../lib/visibility';
 import '../tchat.css';
 
@@ -820,6 +820,7 @@ export function Chat() {
   const [ideaFilter, setIdeaFilter] = useState<'all' | ChatIdeaStatus>('all');
   const [codeBlockOpen, setCodeBlockOpen] = useState(false);
   const [codeLanguage, setCodeLanguage] = useState('plaintext');
+  const [codeAutoDetect, setCodeAutoDetect] = useState(true);
   const [codeLanguageQuery, setCodeLanguageQuery] = useState('');
   const [codeText, setCodeText] = useState('');
 
@@ -2376,7 +2377,8 @@ export function Chat() {
     const selected = text.slice(start, end);
     codeSelectionRef.current = { start, end };
     setCodeText(selected);
-    setCodeLanguage('plaintext');
+    setCodeAutoDetect(true);
+    setCodeLanguage(detectCodeLanguage(selected));
     setCodeLanguageQuery('');
     setCodeBlockOpen(true);
   };
@@ -3952,23 +3954,40 @@ export function Chat() {
                   }}
                 />
               </label>
-              <select
-                class="tchat-code-language"
-                aria-label={t2('اختر لغة البرمجة', 'Select programming language')}
-                value={codeLanguage}
-                dir="ltr"
-                onChange={(e: Event) => setCodeLanguage(normalizeCodeLanguage((e.target as HTMLSelectElement).value))}
-              >
-                {CODE_LANGUAGES
-                  .filter((language) => {
-                    const query = codeLanguageQuery.trim().toLowerCase();
-                    return !query || language.label.toLowerCase().includes(query) ||
-                      language.value.includes(query) || language.aliases.some((alias) => alias.includes(query));
-                  })
-                  .map((language) => (
-                    <option key={language.value} value={language.value}>{language.label}</option>
-                  ))}
-              </select>
+              <div class="tchat-code-language-wrap">
+                <select
+                  class="tchat-code-language"
+                  aria-label={t2('اختر لغة البرمجة', 'Select programming language')}
+                  value={codeAutoDetect ? 'auto' : codeLanguage}
+                  dir="ltr"
+                  onChange={(e: Event) => {
+                    const value = (e.target as HTMLSelectElement).value;
+                    if (value === 'auto') {
+                      setCodeAutoDetect(true);
+                      setCodeLanguage(detectCodeLanguage(codeText));
+                    } else {
+                      setCodeAutoDetect(false);
+                      setCodeLanguage(normalizeCodeLanguage(value));
+                    }
+                  }}
+                >
+                  <option value="auto">{t2('كشف تلقائي', 'Detect automatically')}</option>
+                  {CODE_LANGUAGES
+                    .filter((language) => {
+                      const query = codeLanguageQuery.trim().toLowerCase();
+                      return !query || language.label.toLowerCase().includes(query) ||
+                        language.value.includes(query) || language.aliases.some((alias) => alias.includes(query));
+                    })
+                    .map((language) => (
+                      <option key={language.value} value={language.value}>{language.label}</option>
+                    ))}
+                </select>
+                {codeAutoDetect && codeText.trim() && (
+                  <span class="tchat-code-detected" role="status">
+                    {t2(`تم الكشف: ${codeLanguageInfo(codeLanguage).label}`, `Detected: ${codeLanguageInfo(codeLanguage).label}`)}
+                  </span>
+                )}
+              </div>
             </div>
             <div class="tchat-code-editor-wrap">
               <textarea
@@ -3983,7 +4002,11 @@ export function Chat() {
                 maxLength={4500}
                 placeholder={t2('اكتب الكود هنا…', 'Type or paste code here…')}
                 aria-label={t2('محرر الكود', 'Code editor')}
-                onInput={(e: Event) => setCodeText((e.target as HTMLTextAreaElement).value)}
+                onInput={(e: Event) => {
+                  const value = (e.target as HTMLTextAreaElement).value;
+                  setCodeText(value);
+                  if (codeAutoDetect) setCodeLanguage(detectCodeLanguage(value));
+                }}
                 onKeyDown={(e: KeyboardEvent) => {
                   if (e.isComposing) return;
                   if (e.key === 'Tab') {
@@ -3993,6 +4016,7 @@ export function Chat() {
                     const end = el.selectionEnd;
                     const next = codeText.slice(0, start) + '  ' + codeText.slice(end);
                     setCodeText(next);
+                    if (codeAutoDetect) setCodeLanguage(detectCodeLanguage(next));
                     requestAnimationFrame(() => el.setSelectionRange(start + 2, start + 2));
                   } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
