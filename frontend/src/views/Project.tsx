@@ -173,6 +173,7 @@ export function Project({ params }: { params: { slug: string } }) {
   const [liveStats, setLiveStats] = useState<ProjectStats | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
+  const [lifeBusy, setLifeBusy] = useState(false);
   const [ideNotice, setIdeNotice] = useState<string | null>(null);
   const onlineUsers = usePresence(slug);
 
@@ -350,7 +351,6 @@ export function Project({ params }: { params: { slug: string } }) {
       pendingTabFocus.current = null;
       bar.querySelector<HTMLElement>(`.tab-btn[data-tab="${tab}"]`)?.focus();
     }
-    if (window.innerWidth > 700) return;
     const active = bar.querySelector<HTMLElement>('.tab-btn.active');
     if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [tab]);
@@ -393,20 +393,28 @@ export function Project({ params }: { params: { slug: string } }) {
   }, []);
 
   const handleStart = async () => {
+    if (lifeBusy) return;
+    setLifeBusy(true);
     try {
       await startProject(slug);
       await load();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setLifeBusy(false);
     }
   };
 
   const handleStop = async () => {
+    if (lifeBusy) return;
+    setLifeBusy(true);
     try {
       await stopProject(slug);
       await load();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setLifeBusy(false);
     }
   };
 
@@ -435,13 +443,19 @@ export function Project({ params }: { params: { slug: string } }) {
 
   const [exportOpen, setExportOpen] = useState(false);
   const exportWrap = useRef<HTMLDivElement>(null);
+  const exportBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!exportOpen) return;
     const onDoc = (e: MouseEvent) => {
       if (exportWrap.current && !exportWrap.current.contains(e.target as Node)) setExportOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setExportOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExportOpen(false);
+        exportBtnRef.current?.focus();
+      }
+    };
     document.addEventListener('mousedown', onDoc);
     document.addEventListener('keydown', onKey);
     return () => {
@@ -471,13 +485,17 @@ export function Project({ params }: { params: { slug: string } }) {
   };
 
   const runRestart = async () => {
-    setConfirmRestart(false);
+    if (lifeBusy) return;
+    setLifeBusy(true);
     try {
       await stopProject(slug);
       await startProject(slug);
       await load();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setLifeBusy(false);
+      setConfirmRestart(false);
     }
   };
 
@@ -597,7 +615,14 @@ export function Project({ params }: { params: { slug: string } }) {
 
   return (
     <div class="view">
-      {error && <div class="login-error" style="margin-bottom: 12px">{error}</div>}
+      {error && (
+        <div class="login-error" style="margin-bottom: 12px; display:flex; align-items:center; gap:8px" role={msgRole(error)}>
+          <span style="flex:1; min-width:0">{error}</span>
+          <button class="btn-ghost sm icon-only" style="flex:none" aria-label={t('common.close')} onClick={() => setError(null)}>
+            <X width={13} height={13} class="icon" />
+          </button>
+        </div>
+      )}
       {ideNotice && (
         <div
           class="chat-save-msg unlock-info-note"
@@ -706,18 +731,21 @@ export function Project({ params }: { params: { slug: string } }) {
              <span style={{ position: 'relative', display: 'inline-block' }} ref={exportWrap}>
                <button 
                  class="btn-ghost sm" 
-                 onClick={() => setExportOpen(!exportOpen)} 
-                 disabled={readOnly}
+                 onClick={() => setExportOpen(!exportOpen)}
+                 ref={exportBtnRef}
+                 disabled={readOnly || exporting || zipping}
                  title={readOnly ? t('misc.exportViewer') : t('misc.exportTitle')}
+                 aria-haspopup="menu"
+                 aria-expanded={exportOpen}
                >
-                 <Download width={13} height={13} class="icon" /> {t('misc.exportBtn')}
+                 {exporting || zipping ? <Loader2 width={13} height={13} class="icon spin" /> : <Download width={13} height={13} class="icon" />} {exporting ? t('project.backingUp') : zipping ? t('project.zipping') : t('misc.exportBtn')}
                </button>
                {exportOpen && (
                  <div class="header-menu" role="menu" style={{ right: 'auto', left: 0 }}>
-                   <button role="menuitem" onClick={() => { setExportOpen(false); handleExport(); }} disabled={exporting}>
+                   <button role="menuitem" onClick={() => { setExportOpen(false); handleExport(); exportBtnRef.current?.focus(); }} disabled={exporting}>
                      <Download width={13} height={13} class="icon" /> {exporting ? t('project.backingUp') : t('project.backup')}
                    </button>
-                   <button role="menuitem" onClick={() => { setExportOpen(false); handleZip(); }} disabled={zipping}>
+                   <button role="menuitem" onClick={() => { setExportOpen(false); handleZip(); exportBtnRef.current?.focus(); }} disabled={zipping}>
                      <FileArchive width={13} height={13} class="icon" /> {zipping ? t('project.zipping') : t('project.filesZip')}
                    </button>
                  </div>
@@ -727,12 +755,12 @@ export function Project({ params }: { params: { slug: string } }) {
           <button
             class={project?.status === 'running' ? 'btn-danger sm' : 'btn-primary sm'}
             onClick={() => (project?.status === 'running' ? handleStop() : handleStart())}
-            disabled={readOnly || !project}
+            disabled={readOnly || !project || lifeBusy}
             title={readOnly ? t('project.viewerNoStart') : undefined}
           >
-            {project?.status === 'running' ? t('common.stop') : t('common.start')}
+            {lifeBusy && <Loader2 width={13} height={13} class="icon spin" />}{project?.status === 'running' ? t('common.stop') : t('common.start')}
           </button>
-          <button class="btn-ghost sm restart-btn" onClick={handleRestart} disabled={readOnly || project?.status !== 'running'} title={readOnly ? t('project.viewerNoRestart') : undefined}>
+          <button class="btn-ghost sm restart-btn" onClick={handleRestart} disabled={readOnly || lifeBusy || project?.status !== 'running'} title={readOnly ? t('project.viewerNoRestart') : undefined}>
             {t('common.restart')}
           </button>
         </div>
@@ -813,10 +841,10 @@ export function Project({ params }: { params: { slug: string } }) {
         {tab === 'logs' && <LogsPanel slug={slug} running={project?.status === 'running'} />}
         {tab === 'terminal' && <ProjectTerminal slug={slug} project={project} />}
         {tab === 'notes' && <NotesPanel slug={slug} readOnly={readOnly} />}
-        {tab === 'scripts' && <ScriptsPanel slug={slug} />}
+        {tab === 'scripts' && <ScriptsPanel slug={slug} readOnly={readOnly} />}
         {tab === 'team' && <TeamPanel slug={slug} project={project} onlineUsers={onlineUsers} />}
         {tab === 'activity' && <ActivityPanel slug={slug} readOnly={readOnly} />}
-        {tab === 'snapshots' && <SnapshotsPanel slug={slug} />}
+        {tab === 'snapshots' && <SnapshotsPanel slug={slug} readOnly={readOnly} />}
         {tab === 'canvas' && <ProjectCanvas key={slug} slug={slug} readOnly={readOnly} />}
         {tab === 'agents' && <AgentRunPanel slug={slug} readOnly={readOnly} />}
         {tab === 'digests' && <DigestPanel slug={slug} readOnly={readOnly} />}
@@ -829,8 +857,9 @@ export function Project({ params }: { params: { slug: string } }) {
         title={t('project.restartTitle', { slug })}
         message={t('project.restartMessage')}
         confirmLabel={t('common.restart')}
+        loading={lifeBusy}
         onConfirm={runRestart}
-        onCancel={() => setConfirmRestart(false)}
+        onCancel={() => { if (!lifeBusy) setConfirmRestart(false); }}
       />
     </div>
   );
@@ -956,8 +985,6 @@ function OverviewPanel({
   // Which config section is currently in edit mode (view/edit pattern).
   const [editSection, setEditSection] = useState<'env' | 'ports' | 'limits' | null>(null);
 
-  // Quick-nav: exclusive overview tab — Links & health is the default; Danger zone stays pinned.
-  const [activeSec, setActiveSec] = useState<string>('ov-links');
   const selectedGitRepo = gitRepositories.find((repo) => repo.path === gitRepoPath) || gitRepositories[0] || null;
 
   const gitChangePath = (change: ProjectGitChange) => {
@@ -1240,12 +1267,21 @@ function OverviewPanel({
   const effectiveStats = liveStats || stats;
 
   useEffect(() => {
-    if (activeSec === 'ov-git') {
+    void refreshGitStatus();
+    void refreshGitCredentials();
+    return () => { gitRequestRef.current++; };
+  }, [slug]);
+
+  // Overview sections all render together; the quick-nav scrolls to one.
+  // Reaching Git through the nav refreshes it, as the old exclusive tab did.
+  const scrollToSection = (id: string) => {
+    if (id === 'ov-git') {
       void refreshGitStatus();
       void refreshGitCredentials();
     }
-    return () => { gitRequestRef.current++; };
-  }, [slug, activeSec]);
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    document.getElementById(id)?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+  };
 
   useEffect(() => {
     if (project?.status !== 'running' || liveStats) {
@@ -1631,31 +1667,33 @@ function OverviewPanel({
 
       {/* ── Quick-nav ── */}
         <nav class="ov-nav" aria-label={t('misc.a11yOverviewNav')}>
-          <button type="button" class={`ov-nav-btn${activeSec === 'ov-links' ? ' active' : ''}`} aria-current={activeSec === 'ov-links' ? 'location' : undefined} onClick={() => setActiveSec('ov-links')}>
+          <button type="button" class="ov-nav-btn" onClick={() => scrollToSection('ov-links')}>
             {t('project.secLinks')}
           </button>
-          <button type="button" class={`ov-nav-btn${activeSec === 'ov-info' ? ' active' : ''}`} aria-current={activeSec === 'ov-info' ? 'location' : undefined} onClick={() => setActiveSec('ov-info')}>
+          <button type="button" class="ov-nav-btn" onClick={() => scrollToSection('ov-info')}>
             {t('project.secInfo')}
           </button>
-          <button type="button" class={`ov-nav-btn${activeSec === 'ov-git' ? ' active' : ''}`} aria-current={activeSec === 'ov-git' ? 'location' : undefined} onClick={() => setActiveSec('ov-git')}>
+          <button type="button" class="ov-nav-btn" onClick={() => scrollToSection('ov-git')}>
             {t('project.secGit')}
           </button>
-          <button type="button" class={`ov-nav-btn${activeSec === 'ov-config' ? ' active' : ''}`} aria-current={activeSec === 'ov-config' ? 'location' : undefined} onClick={() => setActiveSec('ov-config')}>
+          <button type="button" class="ov-nav-btn" onClick={() => scrollToSection('ov-config')}>
             {t('project.secConfig')}
           </button>
-          <button type="button" class={`ov-nav-btn${activeSec === 'ov-ctx' ? ' active' : ''}`} aria-current={activeSec === 'ov-ctx' ? 'location' : undefined} onClick={() => setActiveSec('ov-ctx')}>
+          <button type="button" class="ov-nav-btn" onClick={() => scrollToSection('ov-ctx')}>
             {t('project.secCtx')}
           </button>
-          <button type="button" class={`ov-nav-btn${activeSec === 'ov-runtime' ? ' active' : ''}`} aria-current={activeSec === 'ov-runtime' ? 'location' : undefined} onClick={() => setActiveSec('ov-runtime')}>
+          <button type="button" class="ov-nav-btn" onClick={() => scrollToSection('ov-runtime')}>
             {t('project.secRuntime')}
           </button>
-          <button type="button" class={`ov-nav-btn${activeSec === 'ov-activity' ? ' active' : ''}`} aria-current={activeSec === 'ov-activity' ? 'location' : undefined} onClick={() => setActiveSec('ov-activity')}>
+          <button type="button" class="ov-nav-btn" onClick={() => scrollToSection('ov-activity')}>
             {t('project.secActivity')}
+          </button>
+          <button type="button" class="ov-nav-btn" onClick={() => scrollToSection('ov-danger')}>
+            {t('cfg.dangerTitle')}
           </button>
         </nav>
 
       {/* ── Links & health ── */}
-      {activeSec === 'ov-links' && (
       <div class="panel" id="ov-links">
         <h2 class="panel-title" style="display:flex;align-items:center;justify-content:space-between">
           <span>{t('project.secLinks')}</span>
@@ -1867,10 +1905,8 @@ function OverviewPanel({
         </div>
 
       </div>
-      )}
 
       {/* ── Project info ── */}
-      {activeSec === 'ov-info' && (
       <div class="panel" id="ov-info">
         <h2 class="panel-title">{t('project.secInfo')}</h2>
           <div class="kv-list">
@@ -1923,10 +1959,8 @@ function OverviewPanel({
                 </div>
                 </div>
         </div>
-        )}
 
       {/* ── Git ── */}
-      {activeSec === 'ov-git' && (
       <div class="panel ov-git" id="ov-git">
         <h2 class="panel-title">{t('project.secGit')}</h2>
         <div class="git-panel">
@@ -2402,10 +2436,8 @@ function OverviewPanel({
           </div>
         </div>
       </div>
-      )}
 
         {/* ── Runtime ── */}
-        {activeSec === 'ov-runtime' && (
         <div class="panel" id="ov-runtime">
           <h2 class="panel-title">{t('project.runtime')}</h2>
           {effectiveStats?.running ? (
@@ -2427,10 +2459,8 @@ function OverviewPanel({
           )}
 
           </div>
-        )}
 
         {/* ── AI context ── */}
-        {activeSec === 'ov-ctx' && (
           <div class="panel" id="ov-ctx">
           <h2 class="panel-title">{t('project.aiContext')}</h2>
           <div class="kv-list">
@@ -2454,10 +2484,8 @@ function OverviewPanel({
             <div class="ctx-preview mono scrollbar" style="margin-top:10px">{ctx?.text || t('project.loadingContext')}</div>
           )}
         </div>
-        )}
 
         {/* ── Configuration ── */}
-        {activeSec === 'ov-config' && (
         <div class="panel" id="ov-config">
           <h2 class="panel-title">{t('project.secConfig')}</h2>
 
@@ -2570,7 +2598,6 @@ function OverviewPanel({
             </div>
           </div>
         </div>
-        )}
 
         <ConfirmModal
           open={confirmGitPush}
@@ -2600,7 +2627,6 @@ function OverviewPanel({
         />
 
         {/* ── Activity ── */}
-        {activeSec === 'ov-activity' && (
         <div class="panel" id="ov-activity">
           <h2 class="panel-title">{t('misc.activityTitle')}</h2>
           {project?.activity && project.activity.length > 0 ? (
@@ -2619,7 +2645,6 @@ function OverviewPanel({
             <div class="empty-state" style="padding: 24px">{t('act.emptyFeed')}</div>
           )}
         </div>
-        )}
 
         {/* ── Danger zone ── */}
         <div class="panel danger-zone" id="ov-danger">
@@ -3491,7 +3516,7 @@ function LogsPanel({ slug, running }: { slug: string; running?: boolean }) {
 }
 
 // ── Scripts ───────────────────────────────────────────────────
-function ScriptsPanel({ slug }: { slug: string }) {
+function ScriptsPanel({ slug, readOnly }: { slug: string; readOnly?: boolean }) {
   const { t } = useI18n();
   const [scripts, setScripts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -3507,6 +3532,7 @@ function ScriptsPanel({ slug }: { slug: string }) {
   }, [slug]);
 
   const run = async (name: string) => {
+    if (readOnly || running !== null) return;
     setRunning(name);
     setError(null);
     setOutput(null);
@@ -3534,7 +3560,7 @@ function ScriptsPanel({ slug }: { slug: string }) {
       ) : (
         <div class="scripts-grid">
           {names.map((n) => (
-            <button class="script-card" key={n} onClick={() => run(n)} disabled={running !== null} aria-label={t('scripts.runAria', { name: n })}>
+            <button class="script-card" key={n} onClick={() => run(n)} disabled={running !== null || readOnly} title={readOnly ? t('project.viewerNoStart') : undefined} aria-label={t('scripts.runAria', { name: n })}>
               <span class="script-name mono">{n}</span>
               <span class="script-cmd">{scripts[n]}</span>
               {running === n && <span class="dim">{t('scripts.running')}</span>}

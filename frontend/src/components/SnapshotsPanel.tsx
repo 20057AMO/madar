@@ -32,7 +32,7 @@ function fmtSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export function SnapshotsPanel({ slug }: { slug: string }) {
+export function SnapshotsPanel({ slug, readOnly }: { slug: string; readOnly?: boolean }) {
   const [, setLocation] = useHashLocation();
   const { user } = useAuth();
   const canCreate = user?.role === 'admin' || user?.role === 'editor';
@@ -76,6 +76,7 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
   }, [notice]);
 
   const toggleEnabled = async (enabled: boolean) => {
+    if (readOnly) return;
     setSavingCfg(true);
     try {
       const cfg = await setSnapshotSchedule(slug, { enabled });
@@ -95,7 +96,7 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
   };
 
   const saveConfig = async () => {
-    if (!schedule) return;
+    if (!schedule || readOnly) return;
     setSavingCfg(true);
     try {
       const cfg = await setSnapshotSchedule(slug, {
@@ -113,6 +114,7 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
   };
 
   const captureNow = async () => {
+    if (readOnly) return;
     setCapturing(true);
     try {
       await captureSnapshotNow(slug);
@@ -141,7 +143,7 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
   };
 
   const doDelete = async () => {
-    if (!confirmDelete) return;
+    if (!confirmDelete || readOnly) return;
     setWorking(true);
     try {
       await deleteStoredSnapshot(slug, confirmDelete.file);
@@ -158,7 +160,7 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
   };
 
   const doRestore = async () => {
-    if (!confirmRestore) return;
+    if (!confirmRestore || readOnly) return;
     setWorking(true);
     try {
       const { project } = await restoreStoredSnapshot(slug, confirmRestore.file);
@@ -176,11 +178,16 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
     <div style="max-width:720px;margin:0 auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px">
       {/* Schedule card */}
       <div style="background:rgba(255,255,255,.03);border:1px solid var(--border,#333);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px">
+        {readOnly && (
+          <div class="panel-muted" role="status">
+            Read-only — you can browse snapshots, but viewers cannot change the schedule, capture, or delete them.
+          </div>
+        )}
         <label class="agent-settings-toggle" style="cursor:pointer">
           <input
             type="checkbox"
             checked={!!schedule?.enabled}
-            disabled={savingCfg}
+            disabled={savingCfg || readOnly}
             onChange={(e: any) => toggleEnabled(e.target.checked)}
           />
           <span class="agent-settings-toggle-text">
@@ -198,7 +205,7 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
               class="modern-input"
               style="min-width:140px"
               value={schedule?.intervalMin ?? 1440}
-              disabled={!schedule?.enabled}
+              disabled={!schedule?.enabled || readOnly}
               onChange={(e: any) =>
                 setSchedule((s) => (s ? { ...s, intervalMin: Number(e.target.value) } : s))
               }
@@ -214,7 +221,7 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
               class="modern-input"
               style="min-width:80px"
               value={schedule?.keep ?? 5}
-              disabled={!schedule?.enabled}
+              disabled={!schedule?.enabled || readOnly}
               onChange={(e: any) =>
                 setSchedule((s) => (s ? { ...s, keep: Number(e.target.value) } : s))
               }
@@ -233,13 +240,13 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
             class="btn-ghost sm"
             style="margin-left:auto"
             onClick={saveConfig}
-            disabled={!schedule?.enabled || savingCfg}
+            disabled={!schedule?.enabled || savingCfg || readOnly}
           >
             {savingCfg ? 'Saving…' : 'Save'}
           </button>
         </div>
 
-        <button class="btn-primary sm" onClick={captureNow} disabled={capturing}>
+        <button class="btn-primary sm" onClick={captureNow} disabled={capturing || readOnly}>
           <Camera width={13} height={13} class="icon" /> {capturing ? 'Capturing…' : 'Capture now'}
         </button>
 
@@ -292,12 +299,12 @@ export function SnapshotsPanel({ slug }: { slug: string }) {
             <button class="btn-ghost sm" title="Download" aria-label={`Download ${s.file} (${fmtSize(s.size)})`} onClick={() => download(s)}>
               <Download width={13} height={13} class="icon" />
             </button>
-            {canCreate && (
+            {canCreate && !readOnly && (
               <button class="btn-ghost sm" title="Restore as a new project" aria-label={`Restore ${s.file} as a new project`} onClick={() => setConfirmRestore(s)}>
                 <History width={13} height={13} class="icon" /> Restore
               </button>
             )}
-            <button class="btn-ghost sm danger-icon" title="Delete snapshot" aria-label={`Delete snapshot ${s.file}`} onClick={() => setConfirmDelete(s)}>
+            <button class="btn-ghost sm danger-icon" title="Delete snapshot" aria-label={`Delete snapshot ${s.file}`} disabled={readOnly} onClick={() => setConfirmDelete(s)}>
               <Trash2 width={13} height={13} class="icon" />
             </button>
           </div>

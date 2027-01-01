@@ -681,10 +681,8 @@ input.detail-title {
 }
 .ov-nav-btn:hover { color: var(--text); background: var(--panel); border-color: var(--border-2); }
 .ov-nav-btn:focus-visible { border-color: var(--text-3); }
-.ov-nav-btn.active {
-  color: var(--text); background: var(--panel-2);
-  border-color: var(--border-2); font-weight: 600;
-}
+/* Overview quick-nav scrolls to sections; keep them clear of the sticky nav. */
+.panel[id^="ov-"] { scroll-margin-top: 64px; }
 
 .detail-tabs { display: flex; gap: 2px; overflow: auto; scrollbar-width: none; border-bottom: 1px solid var(--border); margin-bottom: 18px; }
 .tab-btn {
@@ -4193,6 +4191,13 @@ iframe[data-kbd-focus] {
   .cn-selbar .cn-tb-btn { min-width: 44px; min-height: 44px; }
   .cn-selbar .cn-dot { position: relative; width: 20px; height: 20px; }
   .cn-selbar .cn-dot::after { content: ''; position: absolute; inset: -12px; }
+  /* Project detail page touch targets on coarse pointers (tablets included). */
+  .detail-topbar .btn-ghost.sm { min-height: 44px; }
+  .detail-topbar .btn-ghost.sm.icon-only { min-width: 44px; min-height: 44px; }
+  .detail-tabs .tab-btn { min-height: 44px; }
+  .ov-nav-btn { min-height: 44px; }
+  .cn-tb-btn, .cn-add-fab, .cn-add-item, .cn-ctx-item, .cn-align-btn { min-width: 44px; min-height: 44px; }
+  .detail-topbar .header-menu button { min-height: 44px; }
 }
 .cn-dot {
   width: 14px;
