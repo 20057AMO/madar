@@ -90,6 +90,12 @@ import { renderTeamMarkdown } from '../lib/markdown';
 import { attachmentGroup, attachmentIcon, previewability } from '../lib/attachment-types';
 import { daySeparatorKey, formatDayLabel, shouldGroup } from '../lib/chat-format';
 import { buildIdeaText, ideaReplies, parseIdeaText } from '../lib/chat-ideas';
+import {
+  deriveChatIdeaStatus,
+  loadChatIdeaStates,
+  saveChatIdeaStatus,
+  type ChatIdeaStatus,
+} from '../lib/chat-idea-state';
 import { useDocumentVisible } from '../lib/visibility';
 import '../tchat.css';
 
@@ -217,6 +223,13 @@ function channelGlyph(c: ChatChannel): ComponentChildren {
   if (c.kind === 'project') return <FolderOpen width={18} height={18} />;
   if (c.kind === 'channel') return <Hash width={18} height={18} />;
   return <UserIcon width={18} height={18} />;
+}
+
+function ideaStatusLabel(status: ChatIdeaStatus, ar: boolean): string {
+  if (status === 'discussing') return ar ? 'قيد المناقشة' : 'Discussing';
+  if (status === 'accepted') return ar ? 'مقبولة' : 'Accepted';
+  if (status === 'rejected') return ar ? 'مرفوضة' : 'Rejected';
+  return ar ? 'مفتوحة' : 'Open';
 }
 
 function projectInitials(name: string, slug: string): string {
@@ -802,6 +815,8 @@ export function Chat() {
   const [ideaTitle, setIdeaTitle] = useState('');
   const [ideaDetails, setIdeaDetails] = useState('');
   const [ideaThreadId, setIdeaThreadId] = useState<string | null>(null);
+  const [ideaStates, setIdeaStates] = useState<Record<string, ChatIdeaStatus>>({});
+  const [ideaFilter, setIdeaFilter] = useState<'all' | ChatIdeaStatus>('all');
 
   // ── WhatsApp-style interactions ──
   // Unified message action menu (contextmenu / long-press / ⋮ button all feed it)
@@ -854,6 +869,7 @@ export function Chat() {
   const [globalResults, setGlobalResults] = useState<GlobalChatSearchResult[] | null>(null);
   const [globalLoading, setGlobalLoading] = useState(false);
   const [globalError, setGlobalError] = useState(false);
+  const [globalSearchType, setGlobalSearchType] = useState<'all' | 'idea' | 'reply' | 'attachment'>('all');
   const [channelFilter, setChannelFilter] = useState('');
   const globalReq = useRef(0);
   const globalDebounceRef = useRef<number | null>(null);
@@ -861,6 +877,7 @@ export function Chat() {
   const pendingJumpRunRef = useRef<{ key: string; token: number } | null>(null);
   const jumpTokenRef = useRef(0);
   const searchBoxRef = useRef<HTMLInputElement | null>(null);
+  const ideaThreadRestoreRef = useRef<HTMLElement | null>(null);
 
   // Channel switches close any open lightbox SYNCHRONOUSLY — a delayed effect
   // would retire the image URL after the messages already unmounted, leaving
@@ -878,6 +895,7 @@ export function Chat() {
     setEmojiPanelOpen(false);
     setIdeaThreadId(null);
     setIdeaComposerOpen(false);
+    setIdeaStates(id ? loadChatIdeaStates(id) : {});
     setMissedCount(0);
     setNewDividerId(null);
     if (isPhone) setRailOpen(false);
@@ -1696,6 +1714,7 @@ export function Chat() {
     setGlobalResults(null);
     setGlobalError(false);
     setGlobalLoading(false);
+    setGlobalSearchType('all');
   };
 
   const toggleGlobalSearch = () => {
@@ -1798,10 +1817,25 @@ export function Chat() {
     firstOptionRef.current?.focus();
   }, [settingsOpen]);
 
+  const setIdeaStatus = (ideaId: string, status: ChatIdeaStatus) => {
+    if (!activeId) return;
+    saveChatIdeaStatus(activeId, ideaId, status);
+    setIdeaStates((current) => ({ ...current, [ideaId]: status }));
+    setDeletedNotice(t2(
+      `تم تغيير حالة الفكرة إلى ${ideaStatusLabel(status, true)}`,
+      `Idea status changed to ${ideaStatusLabel(status, false)}`,
+    ));
+  };
+
+  const closeIdeaThread = () => {
+    setIdeaThreadId(null);
+    requestAnimationFrame(() => ideaThreadRestoreRef.current?.focus());
+  };
+
   useEffect(() => {
     if (!ideaThreadId) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIdeaThreadId(null);
+      if (event.key === 'Escape') closeIdeaThread();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -2450,7 +2484,15 @@ export function Chat() {
         rect: { top: r.top, bottom: r.bottom, left: x ?? r.left, right: x ?? r.right },
       });
     };
-    return messages.map((m, i) => {
+    const filtered = ideaFilter === 'all'
+      ? messages
+      : messages.filter((m) => {
+          const idea = parseIdeaText(m.text);
+          if (!idea) return false;
+          const replyCount = ideaReplies(messages, m.id).length;
+          return deriveChatIdeaStatus(m.id, ideaStates, replyCount) === ideaFilter;
+        });
+    return filtered.map((m, i) => {
       const isMine = m.userId === meId;
       const prev = messages[i - 1];
       const isGrouped = prev ? shouldGroup(prev.createdAt, m.createdAt, 600_000, prev.userId === m.userId) : false;
@@ -2463,6 +2505,8 @@ export function Chat() {
       const isEditing = editingMsgId === m.id;
       const bodyHtml = m.text ? renderMsgHtml(m) : '';
       const idea = parseIdeaText(m.text);
+      const ideaReplyCount = idea ? ideaReplies(messages, m.id).length : 0;
+      const ideaStatus = idea ? deriveChatIdeaStatus(m.id, ideaStates, ideaReplyCount) : 'open';
 
       return (
         <Fragment key={m.id}>
@@ -2555,6 +2599,22 @@ export function Chat() {
                 <div class="tchat-idea-card" dir="auto" lang={ar ? 'ar' : 'en'} role="article" aria-label={t2(`فكرة: ${idea.title}`, `Idea: ${idea.title}`)}>
                   <div class="tchat-idea-card-head">
                     <span class="tchat-idea-label"><Lightbulb width={13} height={13} /> {t2('فكرة', 'Idea')}</span>
+                    <select
+                      class={`tchat-idea-status tchat-idea-status-${ideaStatus}`}
+                      aria-label={t2('حالة الفكرة', 'Idea status')}
+                      value={ideaStatus}
+                      disabled={!userCanWrite()}
+                      onClick={(e: MouseEvent) => e.stopPropagation()}
+                      onChange={(e: Event) => {
+                        e.stopPropagation();
+                        setIdeaStatus(m.id, (e.target as HTMLSelectElement).value as ChatIdeaStatus);
+                      }}
+                    >
+                      <option value="open">{ideaStatusLabel('open', ar)}</option>
+                      <option value="discussing">{ideaStatusLabel('discussing', ar)}</option>
+                      <option value="accepted">{ideaStatusLabel('accepted', ar)}</option>
+                      <option value="rejected">{ideaStatusLabel('rejected', ar)}</option>
+                    </select>
                     <span class="tchat-idea-votes">
                       <ThumbsUp width={12} height={12} />
                       {(m.reactions?.['👍'] || []).length}
@@ -2578,7 +2638,12 @@ export function Chat() {
                     <button
                       type="button"
                       class="tchat-idea-thread"
-                      onClick={(e: MouseEvent) => { e.stopPropagation(); setIdeaThreadId(m.id); }}
+                      onClick={(e: MouseEvent) => {
+                        e.stopPropagation();
+                        ideaThreadRestoreRef.current = e.currentTarget as HTMLElement;
+                        setIdeaStatus(m.id, 'discussing');
+                        setIdeaThreadId(m.id);
+                      }}
                     >
                       <MessageSquareReply width={14} height={14} />
                       {t2('مناقشة', 'Discuss')}
@@ -2643,7 +2708,7 @@ export function Chat() {
         </Fragment>
       );
     });
-  }, [messages, meId, active, viewerOnly, activeCanSend, canWrite, editingMsgId, editText, emojiPickerFor, newDividerId, lang, user?.role]);
+  }, [messages, meId, active, viewerOnly, activeCanSend, canWrite, editingMsgId, editText, emojiPickerFor, newDividerId, lang, ar, ideaStates, ideaFilter, user?.role]);
 
   const pinned = useMemo(() => messages.filter((m) => m.pinned), [messages]);
   const railOffCanvas = isTablet && ((isPhone && !railOpen) || effectiveRailCollapsed);
@@ -2775,8 +2840,31 @@ export function Chat() {
             )}
             {globalResults !== null && !globalLoading && (
               <div class="tchat-global-results">
-                {globalResults.length === 0 && <div class="tchat-global-empty">{t2('لا نتائج.', 'No matches.')}</div>}
-                {globalResults.map((gr) => {
+                <div class="tchat-global-type-filter" role="toolbar" aria-label={t2('تصفية نتائج البحث', 'Filter search results')}>
+                  {(['all', 'idea', 'reply', 'attachment'] as const).map((kind) => (
+                    <button
+                      type="button"
+                      key={kind}
+                      class={globalSearchType === kind ? 'active' : ''}
+                      aria-pressed={globalSearchType === kind}
+                      onClick={() => setGlobalSearchType(kind)}
+                    >
+                      {kind === 'all' ? t2('الكل', 'All') : kind === 'idea' ? t2('أفكار', 'Ideas') : kind === 'reply' ? t2('ردود', 'Replies') : t2('مرفقات', 'Attachments')}
+                    </button>
+                  ))}
+                </div>
+                {(() => {
+                  const filteredResults = globalResults.map((gr) => ({
+                    ...gr,
+                    messages: gr.messages.filter((m) => {
+                      if (globalSearchType === 'idea') return parseIdeaText(m.text) !== null;
+                      if (globalSearchType === 'reply') return !!m.replyTo;
+                      if (globalSearchType === 'attachment') return !!m.attachments?.length;
+                      return true;
+                    }),
+                  })).filter((gr) => gr.messages.length > 0);
+                  if (filteredResults.length === 0) return <div class="tchat-global-empty">{t2('لا نتائج مطابقة للتصفية.', 'No matches for this filter.')}</div>;
+                  return filteredResults.map((gr) => {
                   const kindIcon = gr.channelKind === 'project' ? <FolderOpen width={13} height={13} /> :
                     gr.channelKind === 'direct' ? <UserIcon width={13} height={13} /> :
                     <Hash width={13} height={13} />;
@@ -2819,7 +2907,8 @@ export function Chat() {
                       ))}
                     </div>
                   );
-                })}
+                  });
+                })()}
               </div>
             )}
           </div>
@@ -3183,6 +3272,23 @@ export function Chat() {
               </div>
             )}
 
+             {messages.some((message) => parseIdeaText(message.text) !== null) && (
+               <div class="tchat-idea-filter" role="toolbar" aria-label={t2('تصفية الأفكار', 'Filter ideas')}>
+                 {(['all', 'open', 'discussing', 'accepted', 'rejected'] as const).map((status) => (
+                   <button
+                     key={status}
+                     type="button"
+                     class={ideaFilter === status ? 'active' : ''}
+                     aria-pressed={ideaFilter === status}
+                     onClick={() => setIdeaFilter(status)}
+                   >
+                     {status === 'all'
+                       ? t2('الكل', 'All')
+                       : ideaStatusLabel(status, ar)}
+                   </button>
+                 ))}
+               </div>
+             )}
              <div class="tchat-messages" ref={listRef} role="log" aria-live="polite" aria-relevant="additions" aria-busy={loadingEarly} aria-label={t2('الرسائل', 'Messages')} tabIndex={-1}>
                {noMore && messages.length > 0 && (
                  <div class="tchat-history-start">{t2('بداية المحادثة', 'Beginning of conversation')}</div>
@@ -3237,7 +3343,19 @@ export function Chat() {
                       <span class="tchat-idea-label"><Lightbulb width={13} height={13} /> {t2('فكرة', 'Idea')}</span>
                       <strong dir="auto" lang={ar ? 'ar' : 'en'}>{idea.title}</strong>
                     </div>
-                    <button class="tchat-x" type="button" onClick={() => setIdeaThreadId(null)} aria-label={t2('إغلاق نقاش الفكرة', 'Close idea discussion')}>
+                    <select
+                      class={`tchat-idea-status tchat-idea-status-${deriveChatIdeaStatus(ideaMessage.id, ideaStates, replies.length)}`}
+                      aria-label={t2('حالة الفكرة', 'Idea status')}
+                      value={deriveChatIdeaStatus(ideaMessage.id, ideaStates, replies.length)}
+                      disabled={!userCanWrite()}
+                      onChange={(e: Event) => setIdeaStatus(ideaMessage.id, (e.target as HTMLSelectElement).value as ChatIdeaStatus)}
+                    >
+                      <option value="open">{ideaStatusLabel('open', ar)}</option>
+                      <option value="discussing">{ideaStatusLabel('discussing', ar)}</option>
+                      <option value="accepted">{ideaStatusLabel('accepted', ar)}</option>
+                      <option value="rejected">{ideaStatusLabel('rejected', ar)}</option>
+                    </select>
+                    <button class="tchat-x" type="button" onClick={closeIdeaThread} aria-label={t2('إغلاق نقاش الفكرة', 'Close idea discussion')}>
                       <X width={15} height={15} />
                     </button>
                   </div>
@@ -3259,7 +3377,7 @@ export function Chat() {
                       disabled={!userCanWrite()}
                       onClick={() => {
                         setComposer((current) => ({ ...current, replyTo: ideaMessage }));
-                        setIdeaThreadId(null);
+                        closeIdeaThread();
                         requestAnimationFrame(() => taRef.current?.focus());
                       }}
                     >

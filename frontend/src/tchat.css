@@ -1556,6 +1556,71 @@ mark.tchat-search-hit {
   unicode-bidi: plaintext;
 }
 .tchat-idea-actions { flex-wrap: wrap; }
+.tchat-idea-filter {
+  display: flex;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  background: var(--panel);
+}
+.tchat-idea-filter button {
+  min-height: 32px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 10px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.68rem;
+  cursor: pointer;
+}
+.tchat-idea-filter button.active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-2));
+  color: var(--accent);
+  font-weight: 700;
+}
+.tchat-idea-status {
+  min-height: 28px;
+  max-width: 132px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.64rem;
+  cursor: pointer;
+}
+.tchat-idea-status-open { color: var(--text-2); }
+.tchat-idea-status-discussing { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); }
+.tchat-idea-status-accepted { color: var(--green); border-color: color-mix(in srgb, var(--green) 42%, var(--border)); }
+.tchat-idea-status-rejected { color: var(--red); border-color: color-mix(in srgb, var(--red) 42%, var(--border)); }
+.tchat-global-type-filter {
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 6px 8px 2px;
+}
+.tchat-global-type-filter button {
+  min-height: 30px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 9px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.64rem;
+  cursor: pointer;
+}
+.tchat-global-type-filter button.active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-2));
+}
 .tchat-idea-vote,
 .tchat-idea-thread {
   min-height: 34px;
@@ -2326,7 +2391,10 @@ mark.tchat-search-hit {
   .tchat-pill-btn { min-width: 44px; min-height: 44px; }
   .tchat-idea-vote,
   .tchat-idea-thread,
-  .tchat-idea-reply { min-height: 44px; }
+  .tchat-idea-reply,
+  .tchat-idea-filter button,
+  .tchat-idea-status,
+  .tchat-global-type-filter button { min-height: 44px; }
   .tchat-guide-trigger { min-width: 44px; min-height: 44px; }
   .tchat-guide-close { min-width: 44px; min-height: 44px; }
   .tchat-textarea { font-size: 16px; min-height: 40px; }
