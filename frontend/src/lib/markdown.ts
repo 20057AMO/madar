@@ -4,6 +4,7 @@
  * marked → HTML, then whitelist-sanitized so model output can never inject markup.
  */
 import { marked } from 'marked';
+import { codeLanguageBadge, codeLanguageInfo, normalizeCodeLanguage } from './chat-code-block';
 import hljs from 'highlight.js/lib/core';
 import javascript from 'highlight.js/lib/languages/javascript';
 import typescript from 'highlight.js/lib/languages/typescript';
@@ -63,8 +64,11 @@ const SAFE_CODE_LANGUAGE = new Set([
 marked.use({
   renderer: {
     code({ text, lang }: { text: string; lang?: string }) {
-      const rawLanguage = String(lang || '').trim().toLowerCase();
-      const language = SAFE_CODE_LANGUAGE.has(rawLanguage) ? rawLanguage : 'plaintext';
+      const language = normalizeCodeLanguage(lang);
+      if (!SAFE_CODE_LANGUAGE.has(language)) {
+        // normalizeCodeLanguage returns a known catalog value or plaintext.
+        return '';
+      }
       let highlighted: string;
       if (language === 'plaintext') {
         highlighted = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -172,8 +176,78 @@ export function applyMentions(html: string): string {
   return tmp.innerHTML;
 }
 
+function enhanceTeamCodeBlocks(html: string): string {
+  const tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  const blocks = Array.from(tmp.querySelectorAll<HTMLPreElement>('pre.tchat-code-block'));
+  const rtl = document.documentElement.dir === 'rtl';
+
+  blocks.forEach((pre, index) => {
+    if (pre.parentElement?.classList.contains('tchat-code-shell')) return;
+
+    const code = pre.querySelector<HTMLElement>('code');
+    const languageClass = Array.from(code?.classList || []).find((name) => name.startsWith('language-'));
+    const language = normalizeCodeLanguage(languageClass?.slice('language-'.length));
+    const info = codeLanguageInfo(language);
+    const badge = codeLanguageBadge(language);
+    const lineCount = (code?.textContent || '').replace(/\n$/, '').split('\n').length;
+    const blockId = `tchat-code-block-${index}`;
+    pre.id = blockId;
+
+    const shell = document.createElement('div');
+    shell.className = 'tchat-code-shell';
+    shell.dir = 'ltr';
+
+    const header = document.createElement('div');
+    header.className = 'tchat-code-header';
+
+    const meta = document.createElement('span');
+    meta.className = 'tchat-code-meta';
+
+    const badgeElement = document.createElement('span');
+    badgeElement.className = `tchat-code-badge tchat-code-badge-${language}`;
+    badgeElement.textContent = badge;
+    badgeElement.setAttribute('aria-hidden', 'true');
+
+    const label = document.createElement('span');
+    label.className = 'tchat-code-language-label';
+    label.textContent = info.label;
+
+    meta.append(badgeElement, label);
+
+    const actions = document.createElement('div');
+    actions.className = 'tchat-code-actions';
+
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'tchat-code-action tchat-code-copy';
+    copy.setAttribute('data-tchat-code-action', 'copy');
+    copy.setAttribute('aria-label', rtl ? 'نسخ الكود' : 'Copy code');
+    copy.textContent = rtl ? 'نسخ' : 'Copy';
+
+    actions.append(copy);
+
+    if (lineCount > 18) {
+      const collapse = document.createElement('button');
+      collapse.type = 'button';
+      collapse.className = 'tchat-code-action tchat-code-collapse';
+      collapse.setAttribute('data-tchat-code-action', 'collapse');
+      collapse.setAttribute('aria-controls', blockId);
+      collapse.setAttribute('aria-expanded', 'true');
+      collapse.textContent = rtl ? 'طي' : 'Collapse';
+      actions.append(collapse);
+    }
+
+    header.append(meta, actions);
+    pre.parentElement?.replaceChild(shell, pre);
+    shell.append(header, pre);
+  });
+
+  return tmp.innerHTML;
+}
+
 export function renderTeamMarkdown(src: string): string {
-  const html = applyMentions(renderMarkdown(src));
+  const html = enhanceTeamCodeBlocks(applyMentions(renderMarkdown(src)));
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
   for (const h of tmp.querySelectorAll('h1,h2,h3,h4,h5,h6') as NodeListOf<HTMLElement>) {

@@ -3336,7 +3336,46 @@ export function Chat() {
                  ))}
                </div>
              )}
-             <div class="tchat-messages" ref={listRef} role="log" aria-live="polite" aria-relevant="additions" aria-busy={loadingEarly} aria-label={t2('الرسائل', 'Messages')} tabIndex={-1}>
+             <div
+               class="tchat-messages"
+               ref={listRef}
+               role="log"
+               aria-live="polite"
+               aria-relevant="additions"
+               aria-busy={loadingEarly}
+               aria-label={t2('الرسائل', 'Messages')}
+               tabIndex={-1}
+               onClick={(e: MouseEvent) => {
+                 const target = e.target as HTMLElement;
+                 const action = target.closest<HTMLElement>('.tchat-code-action');
+                 if (!action) return;
+                 e.preventDefault();
+                 e.stopPropagation();
+                 const shell = action.closest<HTMLElement>('.tchat-code-shell');
+                 if (!shell) return;
+                 if (action.classList.contains('tchat-code-copy')) {
+                   const code = shell.querySelector<HTMLElement>('pre code');
+                   if (!code) return;
+                   void navigator.clipboard.writeText(code.textContent || '').then(() => {
+                     const original = action.textContent;
+                     action.textContent = ar ? 'تم النسخ' : 'Copied';
+                     setDeletedNotice(ar ? 'تم نسخ الكود' : 'Code copied');
+                     window.setTimeout(() => {
+                       action.textContent = original;
+                     }, 1600);
+                   }).catch(() => {
+                     setDeletedNotice(ar ? 'تعذر نسخ الكود' : 'Could not copy code');
+                   });
+                 } else if (action.classList.contains('tchat-code-collapse')) {
+                   const expanded = action.getAttribute('aria-expanded') !== 'false';
+                   action.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+                   action.textContent = expanded
+                     ? (ar ? 'فتح' : 'Expand')
+                     : (ar ? 'طي' : 'Collapse');
+                   shell.classList.toggle('collapsed', expanded);
+                 }
+               }}
+             >
                {noMore && messages.length > 0 && (
                  <div class="tchat-history-start">{t2('بداية المحادثة', 'Beginning of conversation')}</div>
                )}

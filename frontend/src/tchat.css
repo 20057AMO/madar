@@ -1876,6 +1876,79 @@ mark.tchat-search-hit {
   unicode-bidi: isolate;
   white-space: pre;
 }
+.tchat-code-shell {
+  max-width: 100%;
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0b0f14;
+}
+.tchat-code-header {
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px 5px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  direction: ltr;
+}
+.tchat-code-meta,
+.tchat-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tchat-code-badge {
+  min-width: 34px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 10%, #0b0f14);
+  color: var(--accent);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.tchat-code-language-label {
+  color: var(--text-2);
+  font-size: 0.68rem;
+  font-weight: 650;
+}
+.tchat-code-action {
+  min-height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 0.64rem;
+  cursor: pointer;
+}
+.tchat-code-action:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text);
+}
+.tchat-code-action:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.tchat-code-shell > .tchat-code-block {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  max-height: 560px;
+}
+.tchat-code-shell.collapsed > .tchat-code-block {
+  display: none;
+}
 .tchat-code-block .hljs-comment,
 .tchat-code-block .hljs-quote { color: #8996a8; }
 .tchat-code-block .hljs-keyword,
@@ -2538,6 +2611,7 @@ mark.tchat-search-hit {
     position: sticky;
     bottom: 0;
   }
+  .tchat-code-language-label { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 @media (max-width: 1023px) {
   .tchat-browse-btn { display: inline-flex; }
@@ -2580,7 +2654,8 @@ mark.tchat-search-hit {
   .lightbox-nav { width: 44px; height: 44px; }
   .tchat-code-dialog button,
   .tchat-code-language,
-  .tchat-code-controls .input { min-height: 44px; }
+  .tchat-code-controls .input,
+  .tchat-code-action { min-height: 44px; }
 }
 @media (max-width: 640px) {
   .lightbox-prev { left: 8px; }

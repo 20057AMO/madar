@@ -40,6 +40,43 @@ export function normalizeCodeLanguage(value: unknown): string {
   return found?.value || 'plaintext';
 }
 
+export function codeLanguageInfo(value: unknown): CodeLanguage {
+  const normalized = normalizeCodeLanguage(value);
+  return CODE_LANGUAGES.find((language) => language.value === normalized) || CODE_LANGUAGES[0];
+}
+
+export function codeLanguageBadge(value: unknown): string {
+  const normalized = normalizeCodeLanguage(value);
+  const badges: Record<string, string> = {
+    plaintext: 'TXT',
+    javascript: 'JS',
+    typescript: 'TS',
+    html: 'HTML',
+    css: 'CSS',
+    json: 'JSON',
+    bash: 'SH',
+    python: 'PY',
+    java: 'JAVA',
+    c: 'C',
+    cpp: 'C++',
+    csharp: 'C#',
+    go: 'GO',
+    rust: 'RS',
+    php: 'PHP',
+    ruby: 'RB',
+    sql: 'SQL',
+    yaml: 'YML',
+    xml: 'XML',
+    markdown: 'MD',
+    dockerfile: 'DOC',
+    graphql: 'GQL',
+    kotlin: 'KT',
+    swift: 'SWIFT',
+    diff: 'DIFF',
+  };
+  return badges[normalized] || 'TXT';
+}
+
 export function buildCodeFence(language: string, code: string): string {
   const normalized = normalizeCodeLanguage(language);
   const cleanCode = code.replace(/\r\n?/g, '\n').replace(/\n$/, '');
