@@ -811,6 +811,7 @@ export function Chat() {
   const [deletedNotice, setDeletedNotice] = useState('');
   const [lightbox, setLightbox] = useState<{ images: { id: string; name: string }[]; index: number } | null>(null);
   const [emojiPickerFor, setEmojiPickerFor] = useState<string | null>(null);
+  const [composerToolsOpen, setComposerToolsOpen] = useState(false);
   const [projectBySlug, setProjectBySlug] = useState<Map<string, Project>>(new Map());
   const [ideaComposerOpen, setIdeaComposerOpen] = useState(false);
   const [ideaTitle, setIdeaTitle] = useState('');
@@ -899,6 +900,7 @@ export function Chat() {
     setEmojiPickerFor(null);
     setCtxMenu(null);
     setEmojiPanelOpen(false);
+    setComposerToolsOpen(false);
     setIdeaThreadId(null);
     setIdeaComposerOpen(false);
     setIdeaStates(id ? loadChatIdeaStates(id) : {});
@@ -1861,6 +1863,15 @@ export function Chat() {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [ideaThreadId]);
+
+  useEffect(() => {
+    if (!composerToolsOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setComposerToolsOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [composerToolsOpen]);
 
   const createIdea = async () => {
     const channelId = activeId;
@@ -3628,7 +3639,19 @@ export function Chat() {
                    <div class="tchat-composer-pill">
                      <button
                        type="button"
+                       class="tchat-pill-btn tchat-mobile-tools-trigger"
+                       style={typeof window !== 'undefined' && window.innerWidth <= 640 ? { display: 'inline-flex' } : { display: 'none' }}
+                       title={t2('إضافات المحادثة', 'Conversation tools')}
+                       aria-label={t2('إضافات المحادثة', 'Conversation tools')}
+                       aria-expanded={composerToolsOpen}
+                       onClick={() => setComposerToolsOpen((open) => !open)}
+                     >
+                       <Plus width={18} height={18} />
+                     </button>
+                     <button
+                       type="button"
                        class="tchat-pill-btn"
+                       style={typeof window !== 'undefined' && window.innerWidth <= 640 ? { display: 'none' } : undefined}
                        title={t2('مشاركة فكرة', 'Share idea')}
                        aria-label={t2('مشاركة فكرة', 'Share idea')}
                        aria-expanded={ideaComposerOpen}
@@ -3638,6 +3661,7 @@ export function Chat() {
                      </button>
                      <button
                        class="tchat-pill-btn"
+                       style={typeof window !== 'undefined' && window.innerWidth <= 640 ? { display: 'none' } : undefined}
                        title={t2('إيموجي', 'Emoji')}
                        aria-label={t2('إيموجي', 'Emoji')}
                        aria-expanded={emojiPanelOpen}
@@ -3646,12 +3670,19 @@ export function Chat() {
                      >
                        <Smile width={18} height={18} />
                      </button>
-                     <button class="tchat-pill-btn" title={t2('إرفاق ملف', 'Attach file')} aria-label={t2('إرفاق ملف', 'Attach file')} onClick={() => fileInput.current?.click()}>
+                     <button
+                       class="tchat-pill-btn"
+                       style={typeof window !== 'undefined' && window.innerWidth <= 640 ? { display: 'none' } : undefined}
+                       title={t2('إرفاق ملف', 'Attach file')}
+                       aria-label={t2('إرفاق ملف', 'Attach file')}
+                       onClick={() => fileInput.current?.click()}
+                     >
                        <Paperclip width={18} height={18} />
                      </button>
                      <button
                        type="button"
                        class="tchat-pill-btn"
+                       style={typeof window !== 'undefined' && window.innerWidth <= 640 ? { display: 'none' } : undefined}
                        title={t2('إدراج كتلة كود', 'Insert code block')}
                        aria-label={t2('إدراج كتلة كود', 'Insert code block')}
                        onMouseDown={(e: MouseEvent) => e.preventDefault()}
@@ -3749,6 +3780,59 @@ export function Chat() {
                        />
                      )}
                    </div>
+                   {composerToolsOpen && (
+                     <div
+                       class="tchat-mobile-tools"
+                       role="menu"
+                       aria-label={t2('إضافات المحادثة', 'Conversation tools')}
+                       style={typeof window !== 'undefined' && window.innerWidth <= 640 ? { display: 'grid' } : { display: 'none' }}
+                     >
+                       <button
+                         type="button"
+                         role="menuitem"
+                         onClick={() => {
+                           setComposerToolsOpen(false);
+                           setIdeaComposerOpen((open) => !open);
+                         }}
+                       >
+                         <Lightbulb width={18} height={18} />
+                         <span>{t2('فكرة', 'Idea')}</span>
+                       </button>
+                       <button
+                         type="button"
+                         role="menuitem"
+                         onClick={() => {
+                           setComposerToolsOpen(false);
+                           setEmojiPanelOpen((open) => !open);
+                         }}
+                       >
+                         <Smile width={18} height={18} />
+                         <span>{t2('إيموجي', 'Emoji')}</span>
+                       </button>
+                       <button
+                         type="button"
+                         role="menuitem"
+                         onClick={() => {
+                           setComposerToolsOpen(false);
+                           fileInput.current?.click();
+                         }}
+                       >
+                         <Paperclip width={18} height={18} />
+                         <span>{t2('إرفاق', 'Attach')}</span>
+                       </button>
+                       <button
+                         type="button"
+                         role="menuitem"
+                         onClick={() => {
+                           setComposerToolsOpen(false);
+                           insertCodeBlock();
+                         }}
+                       >
+                         <FileCode2 width={18} height={18} />
+                         <span>{t2('كود', 'Code')}</span>
+                       </button>
+                     </div>
+                   )}
                    {mentionOpen && (
                      <div
                        id="tchat-mention-list"
