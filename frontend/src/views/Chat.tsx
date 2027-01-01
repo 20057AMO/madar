@@ -96,6 +96,7 @@ import {
   saveChatIdeaStatus,
   type ChatIdeaStatus,
 } from '../lib/chat-idea-state';
+import { buildCodeFence, CODE_LANGUAGES, normalizeCodeLanguage } from '../lib/chat-code-block';
 import { useDocumentVisible } from '../lib/visibility';
 import '../tchat.css';
 
@@ -817,6 +818,10 @@ export function Chat() {
   const [ideaThreadId, setIdeaThreadId] = useState<string | null>(null);
   const [ideaStates, setIdeaStates] = useState<Record<string, ChatIdeaStatus>>({});
   const [ideaFilter, setIdeaFilter] = useState<'all' | ChatIdeaStatus>('all');
+  const [codeBlockOpen, setCodeBlockOpen] = useState(false);
+  const [codeLanguage, setCodeLanguage] = useState('plaintext');
+  const [codeLanguageQuery, setCodeLanguageQuery] = useState('');
+  const [codeText, setCodeText] = useState('');
 
   // ── WhatsApp-style interactions ──
   // Unified message action menu (contextmenu / long-press / ⋮ button all feed it)
@@ -848,7 +853,7 @@ export function Chat() {
   const railRestoreRef = useRef<HTMLElement | null>(null);
   const burgerRef = useRef<HTMLButtonElement | null>(null);
   const modalsOpenRef = useRef(false);
-  modalsOpenRef.current = createOpen || directOpen || guideOpen || ideaComposerOpen;
+  modalsOpenRef.current = createOpen || directOpen || guideOpen || ideaComposerOpen || codeBlockOpen;
   const messagesRef = useRef<TeamChatMessage[]>([]);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const unreadLocal = useRef<Map<string, Set<string>>>(new Map());
@@ -1017,6 +1022,10 @@ export function Chat() {
   const guideCloseRef = useRef<HTMLButtonElement | null>(null);
   const guideRestoreRef = useRef<HTMLElement | null>(null);
   const guideBtnRef = useRef<HTMLButtonElement | null>(null);
+  const codeDialogRef = useRef<HTMLDivElement | null>(null);
+  const codeLanguageRef = useRef<HTMLInputElement | null>(null);
+  const codeTextRef = useRef<HTMLTextAreaElement | null>(null);
+  const codeSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const dialogRestoreRef = useRef<HTMLElement | null>(null);
 
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -1769,6 +1778,17 @@ export function Chat() {
   }, [directOpen]);
 
   useEffect(() => {
+    if (!codeBlockOpen) return;
+    dialogRestoreRef.current = document.activeElement as HTMLElement | null;
+    requestAnimationFrame(() => codeLanguageRef.current?.focus());
+  }, [codeBlockOpen]);
+
+  useEffect(() => {
+    if (codeBlockOpen) return;
+    dialogRestoreRef.current?.focus?.();
+  }, [codeBlockOpen]);
+
+  useEffect(() => {
     if (!guideOpen) return;
     guideRestoreRef.current = document.activeElement as HTMLElement | null;
     guideCloseRef.current?.focus();
@@ -2354,14 +2374,41 @@ export function Chat() {
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     const selected = text.slice(start, end);
-    const insertion = selected ? `\`\`\`\n${selected}\n\`\`\`` : '```\n\n```';
-    const next = text.slice(0, start) + insertion + text.slice(end);
-    const caret = selected ? start + insertion.length : start + 4;
+    codeSelectionRef.current = { start, end };
+    setCodeText(selected);
+    setCodeLanguage('plaintext');
+    setCodeLanguageQuery('');
+    setCodeBlockOpen(true);
+  };
+
+  const closeCodeBlock = () => {
+    setCodeBlockOpen(false);
+    requestAnimationFrame(() => taRef.current?.focus());
+  };
+
+  const applyCodeBlock = () => {
+    if (!codeText.trim()) return;
+    const textarea = taRef.current;
+    const range = codeSelectionRef.current;
+    if (!textarea || !range) return;
+    const text = composer.text;
+    const codeFence = buildCodeFence(codeLanguage, codeText);
+    const before = text.slice(0, range.start);
+    const after = text.slice(range.end);
+    const needsBeforeBreak = before.length > 0 && !before.endsWith('\n\n');
+    const needsAfterBreak = after.length > 0 && !after.startsWith('\n\n');
+    const insertion = `${needsBeforeBreak ? (before.endsWith('\n') ? '\n' : '\n\n') : ''}${codeFence}${needsAfterBreak ? (after.startsWith('\n') ? '\n' : '\n\n') : ''}`;
+    const next = before + insertion + after;
+    if (next.length > 5000) {
+      setAttachNotice(t2('تجاوزت كتلة الكود حد الرسالة 5000 حرف.', 'The code block exceeds the 5000-character message limit.'));
+      return;
+    }
     setComposer((current) => ({ ...current, text: next }));
     setMentionDraft(null);
+    setCodeBlockOpen(false);
     requestAnimationFrame(() => {
       textarea.focus();
-      textarea.setSelectionRange(caret, caret);
+      textarea.setSelectionRange(before.length + insertion.length, before.length + insertion.length);
     });
   };
 
@@ -3812,6 +3859,123 @@ export function Chat() {
         </div>
       )}
 
+      {/* code block modal */}
+      {codeBlockOpen && (
+        <div
+          class="modal-overlay tchat-code-overlay"
+          ref={codeDialogRef}
+          onMouseDown={(e: MouseEvent) => { if (e.target === e.currentTarget) closeCodeBlock(); }}
+          onKeyDown={(e: KeyboardEvent) => {
+            if (e.isComposing) return;
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              closeCodeBlock();
+              return;
+            }
+            trapTab(e, codeDialogRef.current);
+          }}
+        >
+          <section
+            class="modal-card tchat-code-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tchat-code-title"
+            dir={ar ? 'rtl' : 'ltr'}
+          >
+            <header class="tchat-code-head">
+              <div>
+                <span class="tchat-code-kicker"><FileCode2 width={15} height={15} /> {t2('كتلة كود', 'Code block')}</span>
+                <h2 id="tchat-code-title">{t2('إضافة كود إلى المحادثة', 'Add code to the conversation')}</h2>
+              </div>
+              <button type="button" class="tchat-x" onClick={closeCodeBlock} aria-label={t2('إغلاق محرر الكود', 'Close code editor')}>
+                <X width={16} height={16} />
+              </button>
+            </header>
+            <div class="tchat-code-controls">
+              <label>
+                <span>{t2('لغة البرمجة', 'Programming language')}</span>
+                <input
+                  ref={codeLanguageRef}
+                  class="input"
+                  type="search"
+                  dir="ltr"
+                  value={codeLanguageQuery}
+                  placeholder={t2('ابحث عن لغة…', 'Search language…')}
+                  aria-label={t2('ابحث عن لغة البرمجة', 'Search programming language')}
+                  onInput={(e: Event) => setCodeLanguageQuery((e.target as HTMLInputElement).value)}
+                  onKeyDown={(e: KeyboardEvent) => {
+                    if (e.isComposing) return;
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      codeTextRef.current?.focus();
+                    }
+                  }}
+                />
+              </label>
+              <select
+                class="tchat-code-language"
+                aria-label={t2('اختر لغة البرمجة', 'Select programming language')}
+                value={codeLanguage}
+                dir="ltr"
+                onChange={(e: Event) => setCodeLanguage(normalizeCodeLanguage((e.target as HTMLSelectElement).value))}
+              >
+                {CODE_LANGUAGES
+                  .filter((language) => {
+                    const query = codeLanguageQuery.trim().toLowerCase();
+                    return !query || language.label.toLowerCase().includes(query) ||
+                      language.value.includes(query) || language.aliases.some((alias) => alias.includes(query));
+                  })
+                  .map((language) => (
+                    <option key={language.value} value={language.value}>{language.label}</option>
+                  ))}
+              </select>
+            </div>
+            <div class="tchat-code-editor-wrap">
+              <textarea
+                ref={codeTextRef}
+                class="tchat-code-editor"
+                dir="ltr"
+                lang="en"
+                spellcheck={false}
+                autocapitalize="off"
+                autocomplete="off"
+                value={codeText}
+                maxLength={4500}
+                placeholder={t2('اكتب الكود هنا…', 'Type or paste code here…')}
+                aria-label={t2('محرر الكود', 'Code editor')}
+                onInput={(e: Event) => setCodeText((e.target as HTMLTextAreaElement).value)}
+                onKeyDown={(e: KeyboardEvent) => {
+                  if (e.isComposing) return;
+                  if (e.key === 'Tab') {
+                    e.preventDefault();
+                    const el = e.currentTarget as HTMLTextAreaElement;
+                    const start = el.selectionStart;
+                    const end = el.selectionEnd;
+                    const next = codeText.slice(0, start) + '  ' + codeText.slice(end);
+                    setCodeText(next);
+                    requestAnimationFrame(() => el.setSelectionRange(start + 2, start + 2));
+                  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    applyCodeBlock();
+                  }
+                }}
+              />
+            </div>
+            <footer class="tchat-code-actions">
+              <span class="tchat-code-count" aria-live="polite">{codeText.length}/4500</span>
+              <div>
+                <button type="button" class="btn-ghost sm" onClick={closeCodeBlock}>{t('common.cancel')}</button>
+                <button type="button" class="btn-primary sm" disabled={!codeText.trim()} onClick={applyCodeBlock}>
+                  <FileCode2 width={14} height={14} />
+                  {t2('إدراج الكود', 'Insert code')}
+                </button>
+              </div>
+            </footer>
+          </section>
+        </div>
+      )}
+
       {/* direct modal */}
       {directOpen && (
         <div
@@ -3889,7 +4053,7 @@ export function Chat() {
 
             <section class="tchat-guide-section">
               <h3><FileCode2 width={16} height={16} />{t2('كتابة ومشاركة الكود', 'Writing and sharing code')}</h3>
-              <p>{t2('استخدم زر </> لإدراج كتلة جاهزة، أو حدّد الكود أولاً لإحاطته بها. أضف اسم اللغة بعد العلامات الثلاث لتحسين القراءة.', 'Use the </> button to insert a ready code block, or select code first to wrap it. Add a language after the opening fence for readability.')}</p>
+              <p>{t2('اضغط زر </> واختر لغة البرمجة ثم اكتب الكود في محرر خاص لاتجاهه. استخدم Ctrl+Enter لإدراج الكتلة ثم أرسل الرسالة كالمعتاد.', 'Use the </> button, choose a programming language, and write in the dedicated code editor. Press Ctrl+Enter to insert the block, then send the message normally.')}</p>
               <pre class="tchat-guide-code" dir="ltr"><code>{'```ts\nconst ready = true;\n```'}</code></pre>
               <p>{t2('للكود القصير داخل السطر، أحِطه بعلامة backtick واحدة مثل ', 'For short inline code, wrap it in single backticks, like ')}<code class="tchat-guide-inline-code">`src/app.ts`</code>{t2('. استخدم Shift+Enter لسطر جديد دون إرسال.', '. Use Shift+Enter for a new line without sending.')}</p>
             </section>

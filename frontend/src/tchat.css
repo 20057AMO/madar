@@ -1747,6 +1747,159 @@ mark.tchat-search-hit {
   unicode-bidi: plaintext;
 }
 
+.tchat-code-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: min(82vh, 680px);
+  overflow: hidden;
+  padding: 0;
+}
+.tchat-code-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.tchat-code-head > div { min-width: 0; }
+.tchat-code-head h2 {
+  margin: 3px 0 0;
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 1.35;
+}
+.tchat-code-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+.tchat-code-controls {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 190px;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.tchat-code-controls label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 0.68rem;
+}
+.tchat-code-controls .input {
+  width: 100%;
+  min-height: 38px;
+  box-sizing: border-box;
+  direction: ltr;
+  text-align: start;
+  unicode-bidi: plaintext;
+}
+.tchat-code-language {
+  align-self: end;
+  min-height: 38px;
+  border: 1px solid var(--border-control);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 6px 8px;
+  font: inherit;
+  direction: ltr;
+}
+.tchat-code-editor-wrap {
+  padding: 12px 18px 0;
+  background: var(--panel);
+}
+.tchat-code-editor {
+  width: 100%;
+  height: clamp(220px, 38vh, 360px);
+  box-sizing: border-box;
+  resize: vertical;
+  border: 1px solid var(--border-control);
+  border-radius: 10px;
+  background: #0b0f14;
+  color: #d8e0ea;
+  padding: 14px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 0.78rem;
+  line-height: 1.62;
+  tab-size: 2;
+  direction: ltr;
+  text-align: start;
+  unicode-bidi: isolate;
+  white-space: pre;
+  overflow: auto;
+  caret-color: var(--accent);
+}
+.tchat-code-editor:focus {
+  border-color: var(--accent);
+  outline: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  outline-offset: 1px;
+}
+.tchat-code-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px 16px;
+  background: var(--panel);
+}
+.tchat-code-actions > div { display: flex; gap: 8px; }
+.tchat-code-count {
+  color: var(--text-3);
+  font-size: 0.68rem;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.tchat-code-block {
+  direction: ltr;
+  text-align: start;
+  unicode-bidi: isolate;
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0b0f14;
+  padding: 10px 12px;
+  color: #d8e0ea;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  tab-size: 2;
+}
+.tchat-code-block code {
+  direction: ltr;
+  unicode-bidi: isolate;
+  white-space: pre;
+}
+.tchat-code-block .hljs-comment,
+.tchat-code-block .hljs-quote { color: #8996a8; }
+.tchat-code-block .hljs-keyword,
+.tchat-code-block .hljs-selector-tag,
+.tchat-code-block .hljs-meta { color: #c792ea; }
+.tchat-code-block .hljs-string,
+.tchat-code-block .hljs-regexp,
+.tchat-code-block .hljs-attribute { color: #c3e88d; }
+.tchat-code-block .hljs-number,
+.tchat-code-block .hljs-literal,
+.tchat-code-block .hljs-symbol,
+.tchat-code-block .hljs-bullet { color: #f78c6c; }
+.tchat-code-block .hljs-title,
+.tchat-code-block .hljs-section,
+.tchat-code-block .hljs-built_in,
+.tchat-code-block .hljs-type { color: #82aaff; }
+.tchat-code-block .hljs-variable,
+.tchat-code-block .hljs-template-variable,
+.tchat-code-block .hljs-name,
+.tchat-code-block .hljs-selector-id,
+.tchat-code-block .hljs-selector-class { color: #ffcb6b; }
+.tchat-code-block .hljs-addition { color: #c3e88d; }
+.tchat-code-block .hljs-deletion { color: #ff5370; }
+
 .tchat-composer-reply {
   font-size: 0.7rem;
   color: var(--text-2);
@@ -2371,6 +2524,20 @@ mark.tchat-search-hit {
   .tchat-guide-card { max-height: calc(100dvh - 24px); }
   .tchat-guide-header { padding: 16px 16px 12px; }
   .tchat-guide-section { padding: 12px 16px; }
+  .tchat-code-dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+  .tchat-code-controls {
+    grid-template-columns: 1fr;
+  }
+  .tchat-code-editor {
+    height: clamp(180px, 34dvh, 300px);
+  }
+  .tchat-code-actions {
+    position: sticky;
+    bottom: 0;
+  }
 }
 @media (max-width: 1023px) {
   .tchat-browse-btn { display: inline-flex; }
@@ -2411,6 +2578,9 @@ mark.tchat-search-hit {
   .lightbox-close,
   .lightbox-retry { min-width: 44px; min-height: 44px; }
   .lightbox-nav { width: 44px; height: 44px; }
+  .tchat-code-dialog button,
+  .tchat-code-language,
+  .tchat-code-controls .input { min-height: 44px; }
 }
 @media (max-width: 640px) {
   .lightbox-prev { left: 8px; }
