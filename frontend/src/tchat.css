@@ -2578,6 +2578,35 @@ mark.tchat-search-hit {
     .chat-view,
     .tchat-view { height: calc(100dvh - 55px - 68px); }
   }
+  .tchat-head {
+    min-height: 58px;
+    padding: 7px 8px;
+  }
+  .tchat-head > div:first-child {
+    gap: 7px !important;
+  }
+  .tchat-head > div:last-child {
+    gap: 4px !important;
+  }
+  .tchat-head-title {
+    max-width: 150px;
+    font-size: 0.82rem;
+  }
+  .tchat-member-avatars,
+  .tchat-head-connection {
+    display: none;
+  }
+  .tchat-search-toggle {
+    width: 44px;
+    min-width: 44px;
+    padding-inline: 0;
+    font-size: 0;
+    gap: 0;
+  }
+  .tchat-search-toggle svg {
+    width: 16px;
+    height: 16px;
+  }
   .tchat-idea-drawer {
     inset-block-start: 8px;
     inset-inline: 8px;
@@ -2587,12 +2616,35 @@ mark.tchat-search-hit {
   }
   .tchat-idea-card { min-width: 0; max-width: 78vw; }
   .tchat-collapse-btn { display: none; }
-  .tchat-msg { max-width: 86%; }
-  .tchat-messages { padding: 12px 10px 8px; }
+  .tchat-msg { max-width: 94%; gap: 5px; }
+  .tchat-msg.mine { max-width: 92%; }
+  .tchat-msg-bubble {
+    padding: 7px 8px 21px;
+  }
+  .tchat-msg-avatar {
+    display: none;
+  }
+  .tchat-msg-author {
+    font-size: 0.72rem;
+  }
+  .tchat-messages { padding: 10px 8px 8px; }
   .tchat-attachment-img,
   .tchat-attachment-grid { max-width: 100%; }
-  .tchat-composer { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
-  .tchat-composer-hint { font-size: 0.6rem; }
+  .tchat-composer {
+    padding: 6px 7px max(6px, env(safe-area-inset-bottom));
+  }
+  .tchat-composer-row {
+    gap: 4px;
+  }
+  .tchat-composer-pill {
+    gap: 0;
+    padding-inline: 3px;
+  }
+  .tchat-textarea {
+    min-width: 52px;
+    padding-inline: 4px;
+  }
+  .tchat-composer-hint { display: none; }
   .tchat-composer-hint,
   .tchat-char-counter {
     max-width: 100%;
@@ -2620,6 +2672,20 @@ mark.tchat-search-hit {
     bottom: 0;
   }
   .tchat-code-language-label { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tchat-code-header {
+    min-height: 44px;
+    padding: 4px 5px 4px 7px;
+  }
+  .tchat-code-language-label {
+    display: none;
+  }
+  .tchat-code-actions {
+    flex-shrink: 0;
+  }
+  .tchat-code-action {
+    min-width: 44px;
+    padding-inline: 6px;
+  }
 }
 @media (max-width: 1023px) {
   .tchat-browse-btn { display: inline-flex; }
